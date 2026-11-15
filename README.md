@@ -1,8 +1,10 @@
+# Rainbow Orca Slicer
+
+> **[View our Snapmaker Innovation Fund Phase 2 entry — Rainbow Spectrum](https://forum.snapmaker.com/t/rainbow-spectrum-aka-full-spectrum-2-0-optical-color-blending-for-the-snapmaker-u1/44279/1)**
+
 <p align="center">
   <img src="resources/images/rainbow16_splash_dark.png" alt="Rainbow Orca startup screen featuring a rainbow-colored orca" width="720">
 </p>
-
-# Rainbow Orca Slicer
 
 An [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) fork for the **Snapmaker U1**, featuring **Rainbow Spectrum** optical color blending, Rainbow16 filament-slot painting, SpiderVein supports, and a perforated wipe tower.
 
