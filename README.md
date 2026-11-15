@@ -51,6 +51,14 @@ I developed this workflow for my separate project, [SnapScreen](https://github.c
 
 *Rainbow Orca displays filament slots grouped by toolhead, with the color and material profile for each slot. Slots 9–16 are visible here.*
 
+### Filament-change optimization
+
+Rainbow Orca tracks which filament is loaded in each toolhead and plans filament use across layers. It prioritizes minimizing physical filament reloads, then reduces toolhead changes among plans with the same reload count. Reusing loaded filament avoids unnecessary unload, reload, and purge cycles.
+
+![Slicer statistics showing 286 toolhead changes and 328 filament changes](docs/screenshots/08-filament-change-optimization.png)
+
+*The sliced job shows 286 toolhead changes and 328 filament changes. Rainbow Orca automatically plans the order across layers to minimize physical filament reloads while meeting the job’s material requirements.*
+
 ### SpiderVein / VWS supports
 
 SpiderVein connects slender support branches with cross-braces. I designed it to use less support material and improve stability during printing compared with standard Tree supports. It is available in both automatic and manual modes.
