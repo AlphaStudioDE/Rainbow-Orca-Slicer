@@ -199,6 +199,11 @@ static std::optional<Rainbow16FullSpectrumResolution> rainbow16_full_spectrum_re
     if (!Rainbow16FullSpectrum::deserialize_recipe_book(config.rainbow16_full_spectrum_recipes.value, book))
         return std::nullopt;
 
+    // A spatial CMY stack cannot be recovered by choosing one slot per layer.
+    const auto *recipe = book.recipe_from_hidden_tool_id(hidden_tool_id, physical_slots);
+    if (recipe && !recipe->optical_profile.empty())
+        throw Slic3r::RuntimeError("Unresolved PETG CMY wall recipe reached G-code export. Re-slice the painted model.");
+
     const std::optional<Rainbow16FullSpectrum::ResolvedLayerSlot> resolved =
         book.resolve_layer_slot(hidden_tool_id, layer_index, physical_slots);
     if (!resolved || !Rainbow16FullSpectrum::is_valid_slot(resolved->slot))

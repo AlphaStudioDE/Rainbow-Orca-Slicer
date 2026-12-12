@@ -2554,6 +2554,8 @@ static wxString full_spectrum_components_label(const Rainbow16FullSpectrum::Reci
             if (i > 0)
                 text += " -> ";
             text += wxString::Format("%d", recipe.fs2_wall_slots[i]);
+            if (i < recipe.fs2_wall_widths_mm.size())
+                text += wxString::Format(" (%.3f mm)", recipe.fs2_wall_widths_mm[i]);
         }
         return text;
     }
@@ -2691,6 +2693,19 @@ public:
         hint->SetFont(Label::Body_11);
         root->Add(hint, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
+        if (m_suggestion_mode == Rainbow16FullSpectrum::RecipeSuggestionMode::FullSpectrum2) {
+            root->Add(new wxStaticText(this, wxID_ANY, "Experimental PETG C M Y White slots (e.g. 1 5 9 13). Blank uses standard mixing.\nSimulated side walls, adjustable white backing. Verify loaded materials."),
+                      0, wxALL, FromDIP(10));
+            m_design_slots = new wxTextCtrl(this, wxID_ANY);
+            root->Add(m_design_slots, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(14));
+            root->Add(new wxStaticText(this, wxID_ANY, "White backing width (mm)"), 0, wxALL, FromDIP(6));
+            m_backing_width = new wxTextCtrl(this, wxID_ANY, wxString::Format("%.3f", m_wall_width_range.nominal_mm));
+            root->Add(m_backing_width, 0, wxEXPAND | wxALL, FromDIP(6));
+            m_backing_width->Bind(wxEVT_TEXT, [this](wxCommandEvent&){ rebuild_suggestions(); });
+            m_compensate = new wxCheckBox(this, wxID_ANY, "Restore missing thickness with a separate white wall");
+            root->Add(m_compensate, 0, wxALL, FromDIP(6));
+            m_design_slots->Bind(wxEVT_TEXT, [this](wxCommandEvent&){ rebuild_suggestions(); });
+        }
         m_limit_heads = new wxCheckBox(this, wxID_ANY, _L("Limit to 4 heads (max one slot per head)"));
         const bool rainbow16_mode = sidebar_rainbow_print_mode() == 2;
         m_limit_heads->SetValue(rainbow16_mode);
@@ -2736,6 +2751,7 @@ public:
             return recipe;
 
         recipe = m_suggestions[size_t(m_selected_suggestion)].recipe;
+        recipe.compensate_backing = !recipe.optical_profile.empty() && m_compensate && m_compensate->GetValue();
         recipe.display_name = into_u8(m_name->GetValue());
         recipe.preview_color = m_suggestions[size_t(m_selected_suggestion)].mixed_color;
         recipe.enabled = true;
@@ -2797,6 +2813,20 @@ private:
         m_used_full_spectrum_1_fallback = false;
         m_no_close_mix_found = false;
 
+        if (m_design_slots && !m_design_slots->GetValue().IsEmpty()) {
+            double backing = 0.;
+            m_backing_width->GetValue().ToDouble(&backing);
+            std::istringstream input(into_u8(m_design_slots->GetValue()));
+            std::vector<int> slots(4);
+            std::string extra;
+            m_suggestions.clear();
+            if ((input >> slots[0] >> slots[1] >> slots[2] >> slots[3]) && !(input >> extra) &&
+                std::all_of(slots.begin(), slots.end(), [&](int id){
+                    return std::any_of(m_slot_colors.begin(), m_slot_colors.end(), [id](const auto &s){ return s.slot==id; });
+                }))
+                m_suggestions = Rainbow16FullSpectrum::suggest_designed_cmy_recipes(target, slots,
+                    m_wall_width_range.min_mm, m_wall_width_range.max_mm, backing, limit_heads);
+        } else {
         m_suggestions = Rainbow16FullSpectrum::suggest_recipes_for_color(
             target,
             m_slot_colors,
@@ -2840,6 +2870,7 @@ private:
             m_no_close_mix_found = true;
         }
 
+        }
         m_selected_suggestion = m_suggestions.empty() ? -1 : 0;
         m_suggestions_sizer->Clear(true);
 
@@ -2916,6 +2947,9 @@ private:
     bool m_no_close_mix_found = false;
     wxTextCtrl *m_name = nullptr;
     wxColourPickerCtrl *m_color = nullptr;
+    wxTextCtrl *m_backing_width = nullptr;
+    wxCheckBox *m_compensate = nullptr;
+    wxTextCtrl *m_design_slots = nullptr;
     wxCheckBox *m_limit_heads = nullptr;
     wxPanel *m_suggestions_panel = nullptr;
     wxBoxSizer *m_suggestions_sizer = nullptr;
@@ -3183,6 +3217,12 @@ void Sidebar::add_full_spectrum_recipe()
 
     Rainbow16FullSpectrum::Recipe dialog_recipe = dialog.get_recipe();
     Rainbow16FullSpectrum::Recipe &created = recipe_book.create_recipe(dialog_recipe.display_name, dialog_recipe.components);
+    created.mixing_mode = dialog_recipe.mixing_mode;
+    created.fs2_wall_slots = dialog_recipe.fs2_wall_slots;
+    created.fs2_outer_wall_width_mm = dialog_recipe.fs2_outer_wall_width_mm;
+    created.fs2_wall_widths_mm = dialog_recipe.fs2_wall_widths_mm;
+    created.compensate_backing = dialog_recipe.compensate_backing;
+    created.optical_profile = dialog_recipe.optical_profile;
     created.preview_color = dialog_recipe.preview_color;
     created.enabled = true;
     created.deleted = false;

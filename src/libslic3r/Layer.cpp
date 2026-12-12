@@ -179,6 +179,63 @@ void Layer::make_perimeters()
 {
     BOOST_LOG_TRIVIAL(trace) << "Generating perimeters for layer " << this->id();
 
+    if (!optical_shells.empty()) {
+        ExPolygons masks;
+        for (const auto &shell : optical_shells)
+            append(masks, shell.area);
+        masks = union_ex(masks);
+        for (LayerRegion *region : m_regions) {
+            SurfaceCollection ordinary;
+            for (const Surface &surface : region->slices.surfaces)
+                ordinary.append(diff_ex(ExPolygons{surface.expolygon}, masks), surface);
+            region->perimeters.clear();
+            region->thin_fills.clear();
+            region->fill_surfaces.clear();
+            region->fill_no_overlap_expolygons.clear();
+            if (!ordinary.empty())
+                region->make_perimeters(ordinary, {region}, &region->fill_surfaces, &region->fill_no_overlap_expolygons);
+        }
+        for (const auto &shell : optical_shells) {
+            const ExPolygons area = intersection_ex(shell.area, lslices);
+            double depth = height * (1. - M_PI / 4.) / 2.;
+            LayerRegion *backing = nullptr;
+            for (size_t i = 0; i < shell.slots.size(); ++i) {
+                LayerRegion *owner = nullptr;
+                for (LayerRegion *region : m_regions) {
+                    if (region->region().config().wall_filament.value != shell.slots[i] ||
+                        intersection_ex(to_expolygons(region->slices.surfaces), area).empty())
+                        continue;
+                    if (owner)
+                        throw SlicingError("CMY wall crosses multiple process regions.");
+                    owner = region;
+                }
+                if (!owner)
+                    throw SlicingError("CMY wall has no matching physical region.");
+                const Flow flow = owner->flow(frPerimeter).with_width(float(shell.widths[i]));
+                const double center = depth + flow.spacing() / 2.;
+                const auto rings = offset_ex(area, -float(scale_(center)));
+                if (rings.empty())
+                    throw SlicingError("Painted area is too narrow for the requested CMY walls.");
+                for (const Polygon &ring : to_polygons(rings)) {
+                    ExtrusionPath path(i == 0 ? erExternalPerimeter : erPerimeter,
+                                       flow.mm3_per_mm(), flow.width(), float(height));
+                    path.polyline = Polyline3(ring.split_at_first_point());
+                    ExtrusionEntityCollection island;
+                    island.append(ExtrusionLoop(path));
+                    owner->perimeters.append(std::move(island));
+                }
+                depth += flow.spacing();
+                backing = owner;
+            }
+            const auto core = offset_ex(area, -float(scale_(depth)));
+            backing->fill_surfaces.append(core, stInternal);
+            append(backing->fill_no_overlap_expolygons, core);
+        }
+        for (LayerRegion *region : m_regions)
+            region->fill_expolygons = to_expolygons(region->fill_surfaces.surfaces);
+        return;
+    }
+
     // keep track of regions whose perimeters we have already generated
     std::vector<unsigned char> done(m_regions.size(), false);
 
