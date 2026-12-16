@@ -1,11 +1,17 @@
 name: Rainbow Orca macOS
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        options: [macos-15-intel, macos-26, macos-15]
+        default: macos-15-intel
 concurrency: rainbow-orca-macos
 permissions:
   contents: read
 jobs:
   macos:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
@@ -22,14 +28,14 @@ jobs:
       - uses: actions/cache@v4
         id: deps
         with:
-          path: deps/build/arm64/OrcaSlicer_dep
-          key: mac26-arm64-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
+          path: deps/build/*/OrcaSlicer_dep
+          key: ${{ inputs.runner }}-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
       - name: Build dependencies
         if: steps.deps.outputs.cache-hit != 'true'
-        run: bash build_release_macos.sh -dx -a arm64 -t 11.0
+        run: bash build_release_macos.sh -dx -a "$(uname -m)" -t 11.0
       - name: Build and verify Rainbow Orca
         run: |
-          arch=arm64
+          arch=$(uname -m)
           bash ./build_release_macos.sh -s -n -x -a "$arch" -t 11.0
           app="build/$arch/OrcaSlicer/OrcaSlicer.app"
           test -d "$app/Contents/Resources"
