@@ -25,14 +25,32 @@ jobs:
           c++ -std=c++17 -Isrc -Ideps_src tests/prismflow/sync.cpp -o sync-check
           ./sync-check < tests/prismflow/layouts.jsonl
       - run: brew install automake texinfo libtool ninja
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: deps
         with:
           path: deps/build/*/OrcaSlicer_dep
           key: ${{ inputs.runner }}-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
       - name: Build dependencies
         if: steps.deps.outputs.cache-hit != 'true'
-        run: bash build_release_macos.sh -dx -a "$(uname -m)" -t 11.0
+        run: |
+          set -eo pipefail
+          (
+            while sleep 90; do
+              date -u
+              df -h "$PWD" | tail -1
+              ps -axo pid,etime,pcpu,comm | grep -E 'clang|ninja|cmake|ld$' | head -15 || true
+              find deps/build -name '*.o' | wc -l
+            done
+          ) &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          bash build_release_macos.sh -dx -a "$(uname -m)" -t 11.0
+      - name: Save dependencies before building the app
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/build/*/OrcaSlicer_dep
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Build and verify Rainbow Orca
         run: |
           arch=$(uname -m)
