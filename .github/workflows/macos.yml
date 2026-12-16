@@ -69,6 +69,13 @@ jobs:
         uses: ./.github/mac-progress
         with:
           phase: app
+      - name: Preserve compiled bundle for packaging retries
+        run: tar -czf compiled.tgz -C "build/$(uname -m)/OrcaSlicer" OrcaSlicer.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macOS-intermediate
+          path: compiled.tgz
+          retention-days: 2
       - name: Verify and package application
         run: |
           arch=$(uname -m)
@@ -76,7 +83,7 @@ jobs:
           test -d "$app/Contents/Resources"
           bin=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
           test -x "$app/Contents/MacOS/$bin"
-          lipo -verify_arch "$arch" "$app/Contents/MacOS/$bin"
+          lipo -archs "$app/Contents/MacOS/$bin" | tr ' ' '\n' | grep -Fx "$arch"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/$bin" --help > mac-help.txt
