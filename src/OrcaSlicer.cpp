@@ -24,9 +24,9 @@
 #include <iostream>
 #include <math.h>
 
+#include <mutex>
 #if defined(__linux__) || defined(__LINUX__)
 #include <condition_variable>
-#include <mutex>
 #include <boost/thread.hpp>
 //add json logic
 #include "nlohmann/json.hpp"
@@ -175,7 +175,21 @@ typedef struct _sliced_info {
     std::vector<std::string> upward_machines;
     std::vector<std::string> downward_machines;
 }sliced_info_t;
-std::vector<PrintBase::SlicingStatus> g_slicing_warnings;
+// Worker callbacks can report multiple slicing warnings concurrently.
+static std::mutex slicing_warning_mutex;
+static std::vector<PrintBase::SlicingStatus> g_slicing_warnings;
+static void record_slicing_warning(const PrintBase::SlicingStatus &status)
+{
+    std::lock_guard<std::mutex> lock(slicing_warning_mutex);
+    g_slicing_warnings.push_back(status);
+}
+static std::vector<PrintBase::SlicingStatus> take_slicing_warnings()
+{
+    std::vector<PrintBase::SlicingStatus> result;
+    std::lock_guard<std::mutex> lock(slicing_warning_mutex);
+    result.swap(g_slicing_warnings);
+    return result;
+}
 
 #if defined(__linux__) || defined(__LINUX__)
 #define PIPE_BUFFER_SIZE 512
@@ -363,7 +377,7 @@ cli_callback_mgr_t g_cli_callback_mgr;
 void cli_status_callback(const PrintBase::SlicingStatus& slicing_status)
 {
     if (slicing_status.warning_step != -1) {
-        g_slicing_warnings.push_back(slicing_status);
+        record_slicing_warning(slicing_status);
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": percent=%1%, warning_step=%2%, message=%3%, message_type=%4%, flag=%5%")
             %slicing_status.percent %slicing_status.warning_step %slicing_status.text %(int)(slicing_status.message_type) %slicing_status.flags;
     }
@@ -375,7 +389,7 @@ void cli_status_callback(const PrintBase::SlicingStatus& slicing_status)
 void default_status_callback(const PrintBase::SlicingStatus& slicing_status)
 {
     if (slicing_status.warning_step != -1) {
-        g_slicing_warnings.push_back(slicing_status);
+        record_slicing_warning(slicing_status);
     }
     BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": percent=%1%, warning_step=%2%, message=%3%, message_type=%4%")%slicing_status.percent %slicing_status.warning_step %slicing_status.text %(int)(slicing_status.message_type);
 
@@ -6084,11 +6098,12 @@ int CLI::run(int argc, char **argv)
                                     }
 
                                     //check the warnings
-                                    if (!g_slicing_warnings.empty())
+                                    auto plate_warnings = take_slicing_warnings();
+                                    if (!plate_warnings.empty())
                                     {
-                                        for (unsigned int i = 0; i < g_slicing_warnings.size(); i++)
+                                        for (unsigned int i = 0; i < plate_warnings.size(); i++)
                                         {
-                                            PrintBase::SlicingStatus& status = g_slicing_warnings[i];
+                                            PrintBase::SlicingStatus& status = plate_warnings[i];
                                             if ((status.warning_step != -1) && (status.message_type != PrintStateBase::SlicingDefaultNotification))
                                             {
                                                 sliced_plate_info.warning_message = status.text;
@@ -6111,7 +6126,6 @@ int CLI::run(int argc, char **argv)
                                                 }
                                             }
                                         }
-                                        g_slicing_warnings.clear();
                                     }
                                     sliced_plate_info.triangle_count = plate_triangle_counts[index];
 

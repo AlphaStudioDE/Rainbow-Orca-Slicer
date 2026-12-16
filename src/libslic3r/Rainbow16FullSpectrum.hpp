@@ -38,6 +38,11 @@ struct Recipe
     std::vector<int> fs2_wall_slots;
     // Full Spectrum 2.0 optical outer wall width. 0 means use the current nominal wall width.
     double fs2_outer_wall_width_mm = 0.0;
+    // Explicit, front-to-back material bands for the designed PETG CMY + W profile.
+    // Empty preserves the existing Full Spectrum recipe format and behavior.
+    std::vector<double> fs2_wall_widths_mm;
+    std::string optical_profile;
+    bool compensate_backing = false;
     bool enabled = true;
     bool deleted = false;
 };
@@ -109,6 +114,12 @@ std::optional<double> estimate_td_for_color(const std::string &color, const std:
 std::string predict_wall_stack_color(const std::vector<std::string> &front_to_back_colors,
                                      const std::vector<TdSample> &td_samples,
                                      double wall_width_mm = 0.42);
+
+// Slot roles are explicitly assigned by the user, never inferred from RGB or head number.
+// Slots are ordered C, M, Y, W. Spectra are unmeasured design targets.
+std::vector<MixSuggestion> suggest_designed_cmy_recipes(const std::string &target_color,
+    const std::vector<int> &cmyw_slots, double min_width_mm, double max_width_mm,
+    double white_width_mm, bool limit_to_one_slot_per_head, size_t max_results = 4);
 
 class RecipeBook
 {

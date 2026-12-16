@@ -1,0 +1,49 @@
+name: Rainbow Orca macOS
+on: workflow_dispatch
+concurrency: rainbow-orca-macos
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test all PrismFlow layouts
+        run: |
+          c++ -std=c++17 -Isrc -Ideps_src tests/prismflow/sync.cpp -o sync-check
+          ./sync-check < tests/prismflow/layouts.jsonl
+      - run: brew install automake texinfo libtool ninja
+      - uses: actions/cache@v4
+        id: deps
+        with:
+          path: deps/build/arm64/OrcaSlicer_dep
+          key: mac15-arm64-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
+      - name: Build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: bash build_release_macos.sh -dx -a arm64 -t 11.0
+      - name: Build and verify Rainbow Orca
+        run: |
+          arch=arm64
+          bash ./build_release_macos.sh -s -n -x -a "$arch" -t 11.0
+          app="build/$arch/OrcaSlicer/OrcaSlicer.app"
+          test -d "$app/Contents/Resources"
+          bin=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          test -x "$app/Contents/MacOS/$bin"
+          lipo -verify_arch "$arch" "$app/Contents/MacOS/$bin"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/$bin" --help > mac-help.txt
+          ditto -c -k --sequesterRsrc --keepParent "$app" "Rainbow-Orca-PrismFlow-macOS-$arch.zip"
+          unzip -tq "Rainbow-Orca-PrismFlow-macOS-$arch.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rainbow-Orca-PrismFlow-macOS
+          path: Rainbow-Orca-PrismFlow-macOS-*.zip
+          if-no-files-found: error

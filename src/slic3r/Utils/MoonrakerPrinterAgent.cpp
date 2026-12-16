@@ -1,5 +1,6 @@
 #include "MoonrakerPrinterAgent.hpp"
 #include "Http.hpp"
+#include "libslic3r/PrismFlowSlots.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -803,6 +804,7 @@ bool MoonrakerPrinterAgent::fetch_moonraker_filament_data(std::vector<AmsTrayDat
     trays.clear();
     max_lane_index = 0;
 
+    PrismSlots::Layout layout;
     for (const auto& [lane_key, lane_obj] : value.items()) {
         if (!lane_obj.is_object()) {
             continue;
@@ -825,6 +827,8 @@ bool MoonrakerPrinterAgent::fetch_moonraker_filament_data(std::vector<AmsTrayDat
 
         AmsTrayData tray;
         tray.slot_index = lane_index;
+        layout.add(lane_index, safe_json_int(lane_obj,"cfs"), safe_json_int(lane_obj,"cfs_slot"),
+                   safe_json_int(lane_obj,"physical_head"));
         tray.tray_color = safe_json_string(lane_obj, "color");
         tray.tray_type = safe_json_string(lane_obj, "material");
         tray.bed_temp = safe_json_int(lane_obj, "bed_temp");
@@ -846,6 +850,10 @@ bool MoonrakerPrinterAgent::fetch_moonraker_filament_data(std::vector<AmsTrayDat
         return false;
     }
 
+    if (PrismSlots::receiver && layout.complete()) {
+        *PrismSlots::receiver=layout;
+        max_lane_index=15; // preserve gaps in the AMS transport
+    }
     return true;
 }
 

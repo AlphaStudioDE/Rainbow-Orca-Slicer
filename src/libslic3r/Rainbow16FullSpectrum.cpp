@@ -4,6 +4,8 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
+#include <iomanip>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -528,6 +530,11 @@ void normalize_recipe(Recipe &recipe)
     for (const auto &[slot, weight] : slot_weights)
         recipe.components.push_back({ slot, weight });
 
+    // Explicit bands may repeat a material and include a fourth white backing.
+    // Validate them as a unit rather than silently dropping a slot or its width.
+    if (!recipe.optical_profile.empty())
+        return;
+
     std::vector<int> wall_slots;
     wall_slots.reserve(recipe.fs2_wall_slots.size());
     std::set<int> seen_wall_slots;
@@ -573,7 +580,113 @@ ValidationResult validate_recipe(const Recipe &recipe)
     if (recipe.components.size() > 4)
         result.warnings.emplace_back("More than four components are stored but the first runtime milestone will use simpler recipes first.");
 
+    if (!recipe.optical_profile.empty() || !recipe.fs2_wall_widths_mm.empty()) {
+        bool valid_bands = recipe.optical_profile == "petg-cmyw-design-v1" && recipe.mixing_mode == 2 &&
+            recipe.fs2_wall_slots.size() >= 2 && recipe.fs2_wall_slots.size() <= 4 &&
+            recipe.fs2_wall_slots.size() == recipe.fs2_wall_widths_mm.size();
+        for (size_t i = 0; i < recipe.fs2_wall_widths_mm.size(); ++i) {
+            const double width = recipe.fs2_wall_widths_mm[i];
+            valid_bands = valid_bands && std::isfinite(width) && width >= 0.05 && width <= 2.0;
+        }
+        for (int slot : recipe.fs2_wall_slots) {
+            valid_bands = valid_bands && is_valid_slot(slot) &&
+                std::any_of(recipe.components.begin(), recipe.components.end(),
+                    [slot](const Component &component) { return component.slot == slot; });
+        }
+        if (!valid_bands) {
+            result.ok = false;
+            result.errors.emplace_back("Designed CMY wall slots and widths are invalid or the profile is unsupported.");
+        }
+    }
+
     return result;
+}
+
+
+std::vector<MixSuggestion> suggest_designed_cmy_recipes(const std::string &target,
+    const std::vector<int> &slots, double lo, double hi, double white, bool distinct_heads, size_t count)
+{
+    if (slots.size()!=4 || std::set<int>(slots.begin(),slots.end()).size()!=4 ||
+        !(lo>=0.05 && lo<=white && white<=hi && hi<=2.) || !count)
+        return {};
+    for (int slot:slots) if (!is_valid_slot(slot)) return {};
+    prusa_fdm_mixer::LAB goal;
+    try { goal=lab_from_color_or_throw(target); } catch (const std::exception &) { return {}; }
+
+    // Approximate CIE 1931 2 degree observer and D65, 400..700 nm at 20 nm.
+    static constexpr double samples[][4]={
+        {.01431,.000396,.06785,82.75},{.13438,.004,.6456,93.43},
+        {.34828,.023,1.7471,104.87},{.2908,.06,1.6692,117.81},
+        {.09564,.13902,.813,115.92},{.0049,.323,.272,109.35},
+        {.06327,.71,.07825,104.79},{.2904,.954,.0203,104.41},
+        {.5945,.995,.0039,100},{.9163,.87,.00165,95.79},
+        {1.0622,.631,.0008,90.01},{.85445,.381,.00019,87.70},
+        {.4479,.175,0,83.70},{.1649,.061,0,80.21},
+        {.04677,.017,0,78.28},{.01136,.0041,0,71.61}};
+    const double dye[][4]={{620,50,90,.58},{530,45,45,.52},{440,100,55,.49}};
+    std::vector<double> widths{0.,lo};
+    for(double w=lo+.02;w<hi-1e-8;w+=.02) widths.push_back(w);
+    if(hi>lo+1e-8) widths.push_back(hi);
+    using Spectrum=std::array<double,16>;
+    std::vector<Spectrum> transmission[3];
+    double reference[3]={};
+    for(auto &s:samples) for(int k=0;k<3;++k) reference[k]+=s[k]*s[3];
+    for(int j=0;j<3;++j) for(double w:widths) {
+        Spectrum t{};
+        const auto &d=dye[j];
+        for(int i=0;i<16;++i) {
+            const double delta=400+20*i-d[0], x=std::abs(delta)/d[delta<0?1:2];
+            const double shape=x<=1?1-1.5*x*x+.75*x*x*x:x<2?std::pow(2-x,3)/4:0;
+            t[i]=std::pow(.97*std::pow(d[3]/.97,shape),2*w/.24);
+        }
+        transmission[j].push_back(t);
+    }
+    std::vector<MixSuggestion> best;
+    for(size_t c=0;c<widths.size();++c)
+    for(size_t m=0;m<widths.size();++m)
+    for(size_t y=0;y<widths.size();++y) {
+        if(!(c||m||y)) continue;
+        const size_t idx[]={c,m,y};
+        unsigned heads=1u<<head_for_slot(slots[3]);
+        bool conflict=false;
+        for(int j=0;j<3;++j) if(idx[j]) {
+            unsigned bit=1u<<head_for_slot(slots[j]);
+            conflict |= (heads & bit)!=0;
+            heads |= bit;
+        }
+        if(distinct_heads && conflict) continue;
+        double xyz[3]={};
+        for(int i=0;i<16;++i) {
+            const double power=samples[i][3]*transmission[0][c][i]*transmission[1][m][i]*transmission[2][y][i];
+            for(int k=0;k<3;++k) xyz[k]+=samples[i][k]*power;
+        }
+        for(int k=0;k<3;++k) {
+            double v=xyz[k]/reference[k];
+            xyz[k]=v>216./24389?std::cbrt(v):(841./108)*v+4./29;
+        }
+        const prusa_fdm_mixer::LAB lab{116*xyz[1]-16,500*(xyz[0]-xyz[1]),200*(xyz[1]-xyz[2])};
+        const double error=prusa_fdm_mixer::delta_e_2000(goal,lab);
+        if(best.size()==count && error>=best.back().error) continue;
+        MixSuggestion a;
+        auto &r=a.recipe;
+        r.optical_profile="petg-cmyw-design-v1";
+        r.mixing_mode=2;
+        for(int j=0;j<4;++j) {
+            double w=j==3?white:widths[idx[j]];
+            if(!w) continue;
+            r.components.push_back({slots[j],int(std::lround(w*1000))});
+            r.fs2_wall_slots.push_back(slots[j]);
+            r.fs2_wall_widths_mm.push_back(w);
+        }
+        a.wall_width_mm=r.fs2_outer_wall_width_mm=r.fs2_wall_widths_mm.front();
+        a.nominal_wall_width_mm=white;
+        a.mixed_color=a.wall_color=r.preview_color=lab_to_upper_hex(lab);
+        a.error=a.wall_error=error;
+        best.insert(std::upper_bound(best.begin(),best.end(),error,
+            [](double e,const MixSuggestion &b){return e<b.error;}),a);
+        if(best.size()>count) best.pop_back();
+    }
+    return best;
 }
 
 std::vector<TdSample> load_filamentcolors_xyz_td_cache(const std::string &path)
@@ -1190,6 +1303,19 @@ std::vector<ResolvedLayerSlot> RecipeBook::resolve_wall_slots(int tool_id,
     if (recipe == nullptr)
         return out;
 
+    if (!recipe->optical_profile.empty()) {
+        if (!validate_recipe(*recipe).ok)
+            return out;
+        for (int slot : recipe->fs2_wall_slots) {
+            if (slot > physical_slots || (!slot_colors.empty() &&
+                std::none_of(slot_colors.begin(), slot_colors.end(),
+                    [slot](const SlotColor &color) { return color.slot == slot; })))
+                return {};
+            out.push_back({slot, head_for_slot(slot)});
+        }
+        return out;
+    }
+
     (void) wall_width_mm;
 
     wall_count = std::max(1, std::min(3, wall_count));
@@ -1330,6 +1456,7 @@ std::vector<size_t> RecipeBook::enabled_recipe_indexes() const
 std::string serialize_recipe_book(RecipeBook &book)
 {
     std::ostringstream ss;
+    ss << std::setprecision(17);
     bool first = true;
 
     for (Recipe &recipe : book.recipes()) {
@@ -1354,8 +1481,15 @@ std::string serialize_recipe_book(RecipeBook &book)
             ss << recipe.fs2_wall_slots[i];
         }
 
-        ss
-           << ",c";
+        if (!recipe.optical_profile.empty()) {
+            ss << ",b" << int(recipe.compensate_backing) << ",o" << hex_encode(recipe.optical_profile) << ",x";
+            for (size_t i = 0; i < recipe.fs2_wall_widths_mm.size(); ++i) {
+                if (i > 0)
+                    ss << '|';
+                ss << recipe.fs2_wall_widths_mm[i];
+            }
+        }
+        ss << ",c";
 
         for (size_t i = 0; i < recipe.components.size(); ++i) {
             if (i > 0)
@@ -1399,6 +1533,15 @@ bool deserialize_recipe_book(const std::string &serialized, RecipeBook &book, st
                 recipe.mixing_mode = parse_int_or(payload, 0);
             } else if (prefix == 'w') {
                 recipe.fs2_outer_wall_width_mm = parse_double_or(payload, 0.0);
+            } else if (prefix == 'b') {
+                recipe.compensate_backing = payload == "1";
+            } else if (prefix == 'o') {
+                if (!hex_decode(payload, recipe.optical_profile))
+                    recipe.optical_profile = "invalid";
+            } else if (prefix == 'x') {
+                recipe.fs2_wall_widths_mm.clear();
+                for (const auto &width : split(payload, '|'))
+                    recipe.fs2_wall_widths_mm.push_back(parse_double_or(width, -1.0));
             } else if (prefix == 'n') {
                 if (!hex_decode(payload, recipe.display_name)) {
                     ok = false;

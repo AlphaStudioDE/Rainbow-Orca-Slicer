@@ -644,7 +644,7 @@ static void vws_body_bridge_generate_paths(
             const size_t links = std::min<size_t>(2, nearest.size());
             for (size_t n = 0; n < links; ++n) {
                 const size_t j = nearest[n].second;
-                const auto pair = std::minmax(i, j);
+                const std::pair<size_t, size_t> pair = std::minmax(i, j);
                 if (std::find(used_pairs.begin(), used_pairs.end(), pair) != used_pairs.end())
                     continue;
                 used_pairs.emplace_back(pair);

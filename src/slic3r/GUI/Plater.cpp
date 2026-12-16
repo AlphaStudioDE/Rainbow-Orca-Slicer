@@ -1,4 +1,5 @@
 #include "Plater.hpp"
+#include "libslic3r/PrismFlowSlots.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r_version.h"
 
@@ -2554,6 +2555,8 @@ static wxString full_spectrum_components_label(const Rainbow16FullSpectrum::Reci
             if (i > 0)
                 text += " -> ";
             text += wxString::Format("%d", recipe.fs2_wall_slots[i]);
+            if (i < recipe.fs2_wall_widths_mm.size())
+                text += wxString::Format(" (%.3f mm)", recipe.fs2_wall_widths_mm[i]);
         }
         return text;
     }
@@ -2691,6 +2694,19 @@ public:
         hint->SetFont(Label::Body_11);
         root->Add(hint, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
 
+        if (m_suggestion_mode == Rainbow16FullSpectrum::RecipeSuggestionMode::FullSpectrum2) {
+            root->Add(new wxStaticText(this, wxID_ANY, "Experimental PETG C M Y White slots (e.g. 1 5 9 13). Blank uses standard mixing.\nSimulated side walls, adjustable white backing. Verify loaded materials."),
+                      0, wxALL, FromDIP(10));
+            m_design_slots = new wxTextCtrl(this, wxID_ANY);
+            root->Add(m_design_slots, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(14));
+            root->Add(new wxStaticText(this, wxID_ANY, "White backing width (mm)"), 0, wxALL, FromDIP(6));
+            m_backing_width = new wxTextCtrl(this, wxID_ANY, wxString::Format("%.3f", m_wall_width_range.nominal_mm));
+            root->Add(m_backing_width, 0, wxEXPAND | wxALL, FromDIP(6));
+            m_backing_width->Bind(wxEVT_TEXT, [this](wxCommandEvent&){ rebuild_suggestions(); });
+            m_compensate = new wxCheckBox(this, wxID_ANY, "Restore missing thickness with a separate white wall");
+            root->Add(m_compensate, 0, wxALL, FromDIP(6));
+            m_design_slots->Bind(wxEVT_TEXT, [this](wxCommandEvent&){ rebuild_suggestions(); });
+        }
         m_limit_heads = new wxCheckBox(this, wxID_ANY, _L("Limit to 4 heads (max one slot per head)"));
         const bool rainbow16_mode = sidebar_rainbow_print_mode() == 2;
         m_limit_heads->SetValue(rainbow16_mode);
@@ -2736,6 +2752,7 @@ public:
             return recipe;
 
         recipe = m_suggestions[size_t(m_selected_suggestion)].recipe;
+        recipe.compensate_backing = !recipe.optical_profile.empty() && m_compensate && m_compensate->GetValue();
         recipe.display_name = into_u8(m_name->GetValue());
         recipe.preview_color = m_suggestions[size_t(m_selected_suggestion)].mixed_color;
         recipe.enabled = true;
@@ -2797,6 +2814,20 @@ private:
         m_used_full_spectrum_1_fallback = false;
         m_no_close_mix_found = false;
 
+        if (m_design_slots && !m_design_slots->GetValue().IsEmpty()) {
+            double backing = 0.;
+            m_backing_width->GetValue().ToDouble(&backing);
+            std::istringstream input(into_u8(m_design_slots->GetValue()));
+            std::vector<int> slots(4);
+            std::string extra;
+            m_suggestions.clear();
+            if ((input >> slots[0] >> slots[1] >> slots[2] >> slots[3]) && !(input >> extra) &&
+                std::all_of(slots.begin(), slots.end(), [&](int id){
+                    return std::any_of(m_slot_colors.begin(), m_slot_colors.end(), [id](const auto &s){ return s.slot==id; });
+                }))
+                m_suggestions = Rainbow16FullSpectrum::suggest_designed_cmy_recipes(target, slots,
+                    m_wall_width_range.min_mm, m_wall_width_range.max_mm, backing, limit_heads);
+        } else {
         m_suggestions = Rainbow16FullSpectrum::suggest_recipes_for_color(
             target,
             m_slot_colors,
@@ -2840,6 +2871,7 @@ private:
             m_no_close_mix_found = true;
         }
 
+        }
         m_selected_suggestion = m_suggestions.empty() ? -1 : 0;
         m_suggestions_sizer->Clear(true);
 
@@ -2916,6 +2948,9 @@ private:
     bool m_no_close_mix_found = false;
     wxTextCtrl *m_name = nullptr;
     wxColourPickerCtrl *m_color = nullptr;
+    wxTextCtrl *m_backing_width = nullptr;
+    wxCheckBox *m_compensate = nullptr;
+    wxTextCtrl *m_design_slots = nullptr;
     wxCheckBox *m_limit_heads = nullptr;
     wxPanel *m_suggestions_panel = nullptr;
     wxBoxSizer *m_suggestions_sizer = nullptr;
@@ -2974,6 +3009,9 @@ void Sidebar::rebuild_filament_layout()
     p->rainbow16_filament_headers.clear();
 
     const bool rainbow16_sections = sidebar_use_rainbow16_filament_sections();
+    const auto layout = rainbow16_sections && wxGetApp().preset_bundle ?
+        PrismSlots::read(wxGetApp().preset_bundle->filament_ams_list) : PrismSlots::Layout{};
+    const bool mixed = layout.complete();
     const size_t visible_filament_count = rainbow16_sections ?
         std::min<size_t>(p->combos_filament.size(), Rainbow16FullSpectrum::physical_slot_count) :
         p->combos_filament.size();
@@ -2983,7 +3021,7 @@ void Sidebar::rebuild_filament_layout()
         if (!combo)
             continue;
 
-        const bool visible = idx < visible_filament_count;
+        const bool visible = idx < visible_filament_count && (!mixed || layout.visible(idx));
         combo->Show(visible);
         if (combo->clr_picker)
             combo->clr_picker->Show(visible);
@@ -2995,6 +3033,8 @@ void Sidebar::rebuild_filament_layout()
         PlaterPresetComboBox *combo = p->combos_filament[idx];
         if (!combo)
             continue;
+
+        if (mixed && !layout.visible(idx)) continue;
 
         if (rainbow16_sections && idx % 4 == 0) {
             const int head = int(idx / 4) + 1;
@@ -3019,6 +3059,7 @@ void Sidebar::rebuild_filament_layout()
 
         wxSizer *target_sizer = (idx % 2) == 0 ? left_sizer : right_sizer;
         target_sizer->Add(combo_and_btn_sizer, 1, wxEXPAND);
+        if (mixed && idx%4==0 && !layout.visible(idx+1)) right_sizer->AddStretchSpacer(1);
     }
 
     if (visible_filament_count > 1 && visible_filament_count % 2 == 1)
@@ -3183,6 +3224,12 @@ void Sidebar::add_full_spectrum_recipe()
 
     Rainbow16FullSpectrum::Recipe dialog_recipe = dialog.get_recipe();
     Rainbow16FullSpectrum::Recipe &created = recipe_book.create_recipe(dialog_recipe.display_name, dialog_recipe.components);
+    created.mixing_mode = dialog_recipe.mixing_mode;
+    created.fs2_wall_slots = dialog_recipe.fs2_wall_slots;
+    created.fs2_outer_wall_width_mm = dialog_recipe.fs2_outer_wall_width_mm;
+    created.fs2_wall_widths_mm = dialog_recipe.fs2_wall_widths_mm;
+    created.compensate_backing = dialog_recipe.compensate_backing;
+    created.optical_profile = dialog_recipe.optical_profile;
     created.preview_color = dialog_recipe.preview_color;
     created.enabled = true;
     created.deleted = false;
@@ -4211,6 +4258,10 @@ static std::vector<int> get_snapmaker_rainbow16_head_map(const DynamicPrintConfi
         head_map[i] = std::max(1, std::min(head, int(std::max<size_t>(head_count, 1))));
     }
 
+    if (wxGetApp().preset_bundle) {
+        const auto layout = PrismSlots::read(wxGetApp().preset_bundle->filament_ams_list);
+        if (layout.complete()) layout.apply(head_map);
+    }
     return head_map;
 }
 
@@ -4263,6 +4314,7 @@ std::map<int, DynamicPrintConfig> Sidebar::build_filament_ams_list(MachineObject
             active_agent = agent->get_printer_agent()->get_agent_info().id;
     }
 
+    PrismSlots::Capture capture;
     if (agent && agent->get_filament_sync_mode() == FilamentSyncMode::pull) {
         if (!agent->fetch_filament_info(obj->get_dev_id())) {
             BOOST_LOG_TRIVIAL(warning) << "build_filament_ams_list: pull filament fetch failed";
@@ -4326,6 +4378,33 @@ std::map<int, DynamicPrintConfig> Sidebar::build_filament_ams_list(MachineObject
             filament_ams_list.emplace(extruder + (ams_id * 4 + slot_id),
                                       build_tray_config(*tray.second, get_ams_name(ams_id, slot_id), std::to_string(ams_id), std::to_string(slot_id)));
         }
+    }
+    if (capture.layout.complete() && is_snapmaker_rainbow16_profile(wxGetApp().preset_bundle)) {
+        std::map<int, DynamicPrintConfig> indexed;
+        for (auto &entry : filament_ams_list) {
+            const int i = entry.first & 0xffff;
+            if (i>=16 || indexed.count(i)) return {};
+            indexed.emplace(i, entry.second);
+        }
+        if (indexed.empty()) return {};
+        for (int i=0; i<16; ++i) {
+            if (!indexed.count(i)) {
+                if (capture.layout.visible(i)) return {};
+                auto &gap=indexed[i];
+                gap=indexed.begin()->second;
+                gap.set_key_value("ams_id", new ConfigOptionStrings{std::to_string(i/4)});
+                gap.set_key_value("slot_id", new ConfigOptionStrings{std::to_string(i%4)});
+                gap.set_key_value("tray_name", new ConfigOptionStrings{get_ams_name(i/4,i%4)});
+            }
+            auto &tray=indexed.at(i);
+            tray.set_key_value("prismflow_head",new ConfigOptionInt(capture.layout.head[i]));
+            if (!capture.layout.visible(i) || tray.opt_string("filament_id",0u).empty()) {
+                tray.set_key_value("filament_slot_placeholder",new ConfigOptionBools{true});
+                tray.set_key_value("filament_exist",new ConfigOptionBools{false});
+                tray.set_key_value("filament_id",new ConfigOptionStrings{""});
+            }
+        }
+        return indexed;
     }
     BOOST_LOG_TRIVIAL(info) << boost::format("build_filament_ams_list: final items %1%") % filament_ams_list.size();
     return filament_ams_list;
@@ -4411,12 +4490,18 @@ void Sidebar::load_ams_list(MachineObject* obj)
     auto *preset_bundle = wxGetApp().preset_bundle;
     const bool rainbow16_auto_sync = is_snapmaker_rainbow16_filament_sync(preset_bundle, filament_ams_list.size()) &&
                                      preset_bundle->filament_presets.size() < filament_ams_list.size();
+    const auto old_layout = PrismSlots::read(preset_bundle->filament_ams_list);
+    const auto new_layout = PrismSlots::read(filament_ams_list);
     if (wxGetApp().preset_bundle->filament_ams_list == filament_ams_list && !device_change && !rainbow16_auto_sync)
     {
         return;
     }
     wxGetApp().preset_bundle->filament_ams_list = filament_ams_list;
 
+    if (!rainbow16_auto_sync && old_layout.head != new_layout.head) {
+        update_dynamic_filament_list();
+        update_filaments_area_height();
+    }
     if (rainbow16_auto_sync) {
         BOOST_LOG_TRIVIAL(info) << "load_ams_list: Rainbow16 auto sync applying "
                                 << filament_ams_list.size() << " AMS filaments over "

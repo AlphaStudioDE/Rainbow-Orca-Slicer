@@ -2,6 +2,7 @@
 #include <ctime>
 
 #include "PresetBundle.hpp"
+#include "PrismFlowSlots.hpp"
 #include "PrintConfig.hpp"
 #include "libslic3r.h"
 #include "I18N.hpp"
@@ -740,6 +741,7 @@ void PresetBundle::apply_rainbow16_filament_map()
     if (rainbow16) {
         filament_count = std::max<size_t>(filament_count, 16);
         apply_rainbow16_filament_map_to_config(project_config, filament_count);
+        PrismSlots::read(filament_ams_list).apply(project_config.option<ConfigOptionInts>("filament_map",true)->values);
     } else {
         filament_count = std::max<size_t>(filament_count, 5);
         apply_rainbow5_filament_map_to_config(project_config, filament_count);
@@ -3904,6 +3906,10 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
         assert(filament_maps.size() == num_filaments);
     }
 
+    if (is_rainbow16_enabled_for_config(out)) {
+        PrismSlots::read(filament_ams_list).apply(filament_maps);
+        out.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode",true)->value = fmmManual;
+    }
     auto* extruder_diameter = dynamic_cast<const ConfigOptionFloats*>(out.option("nozzle_diameter"));
     // Collect the "compatible_printers_condition" and "inherits" values over all presets (print, filaments, printers) into a single vector.
     std::vector<std::string> compatible_printers_condition;

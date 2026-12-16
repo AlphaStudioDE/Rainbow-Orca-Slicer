@@ -129,6 +129,14 @@ public:
     PrintObject*        object()            { return m_object; }
     const PrintObject*  object() const      { return m_object; }
 
+    // Retain optical boundaries even when adjacent walls use the same physical slot.
+    struct OpticalShell {
+        ExPolygons area;
+        std::vector<int> slots;
+        std::vector<double> widths;
+    };
+    std::vector<OpticalShell> optical_shells;
+
     Layer              *upper_layer;
     Layer              *lower_layer;
     bool                slicing_errors;

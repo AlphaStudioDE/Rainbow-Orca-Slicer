@@ -955,6 +955,7 @@ static inline bool rainbow16_split_full_spectrum_2_walls(
     const std::vector<Rainbow16FullSpectrum::ResolvedLayerSlot> &wall_slots,
     float outer_wall_width_scaled,
     float nominal_wall_width_scaled,
+    const std::vector<double> &bands,
     std::vector<ExPolygons> &resolved)
 {
     if (source.empty() || wall_slots.empty() || outer_wall_width_scaled <= 0.0f || nominal_wall_width_scaled <= 0.0f)
@@ -963,7 +964,7 @@ static inline bool rainbow16_split_full_spectrum_2_walls(
     ExPolygons remaining = source;
     for (size_t wall_idx = 0; wall_idx < wall_slots.size() && !remaining.empty(); ++wall_idx) {
         ExPolygons wall_area;
-        const float peel_width = wall_idx == 0 ? outer_wall_width_scaled : nominal_wall_width_scaled;
+        const float peel_width = !bands.empty() ? float(scale_(bands.at(wall_idx))) : wall_idx == 0 ? outer_wall_width_scaled : nominal_wall_width_scaled;
         if (wall_idx + 1 == wall_slots.size()) {
             wall_area = std::move(remaining);
             remaining.clear();
@@ -980,7 +981,7 @@ static inline bool rainbow16_split_full_spectrum_2_walls(
 
         rainbow16_append_resolved_slot(resolved, wall_slots[wall_idx].slot, std::move(wall_area));
 
-        if (wall_idx == 0 && outer_wall_width_scaled + float(SCALED_EPSILON) < nominal_wall_width_scaled && !remaining.empty()) {
+        if (bands.empty() && wall_idx == 0 && outer_wall_width_scaled + float(SCALED_EPSILON) < nominal_wall_width_scaled && !remaining.empty()) {
             const float compensation_width = nominal_wall_width_scaled - outer_wall_width_scaled;
             ExPolygons compensation_area;
             ExPolygons inner_after_compensation = offset_ex(remaining, -compensation_width);
@@ -1005,6 +1006,7 @@ static inline bool rainbow16_split_full_spectrum_2_walls(
 
 template<typename ThrowOnCancel>
 static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
+    PrintObject &object,
     const PrintConfig &config,
     const PrintRegionConfig &region_config,
     std::vector<std::vector<ExPolygons>> &segmentation,
@@ -1063,6 +1065,8 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
             if (Rainbow16FullSpectrum::is_hidden_tool_id(painted_tool_id, physical_slots)) {
                 const Rainbow16FullSpectrum::Recipe *recipe =
                     recipe_book.recipe_from_hidden_tool_id(painted_tool_id, physical_slots);
+                if (recipe && !recipe->optical_profile.empty() && !full_spectrum_2)
+                    throw SlicingError("Switch to Full Spectrum 2.0 for PETG CMY walls.");
                 const bool use_full_spectrum_2 = full_spectrum_2 && (recipe == nullptr || recipe->mixing_mode != 1);
                 if (use_full_spectrum_2) {
                     const double optical_outer_wall_width_mm = std::clamp(
@@ -1080,6 +1084,11 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
                                                        wall_count,
                                                        physical_slots);
 
+                    if (recipe && !recipe->optical_profile.empty()) {
+                        if (wall_slots.empty() || std::any_of(recipe->fs2_wall_widths_mm.begin(), recipe->fs2_wall_widths_mm.end(),
+                            [&](double w){ return w < min_wall_width_mm-1e-6 || w > max_wall_width_mm+1e-6; }))
+                            throw SlicingError("CMY design requires valid physical slots and wall widths for this nozzle.");
+                    }
                     if (!wall_slots.empty()) {
                         ExPolygons visible_surface;
 
@@ -1097,8 +1106,26 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
                         if (!visible_surface.empty())
                             rainbow16_append_resolved_slot(resolved, wall_slots.front().slot, std::move(visible_surface));
 
+                        if (recipe && !recipe->optical_profile.empty() && !wall_source.empty()) {
+                            Layer &layer = *object.get_layer(int(layer_id));
+                            Layer::OpticalShell shell{wall_source, recipe->fs2_wall_slots, recipe->fs2_wall_widths_mm};
+                            if (recipe->compensate_backing) {
+                                double missing = 0.;
+                                for (double width : shell.widths)
+                                    missing += wall_width_mm - width;
+                                if (missing > 1e-6) {
+                                    // One extra rounded bead consumes its spacing in the wall stack.
+                                    const double width = missing + layer.height * (1. - M_PI / 4.);
+                                    if (width < min_wall_width_mm - 1e-6 || width > max_wall_width_mm + 1e-6)
+                                        throw SlicingError("Compensation exceeds the printable width range. Adjust backing or disable compensation.");
+                                    shell.slots.push_back(shell.slots.back());
+                                    shell.widths.push_back(width);
+                                }
+                            }
+                            layer.optical_shells.emplace_back(std::move(shell));
+                        }
                         if (!rainbow16_split_full_spectrum_2_walls(
-                                wall_source, wall_slots, optical_outer_wall_width_scaled, wall_width_scaled, resolved)) {
+                                wall_source, wall_slots, optical_outer_wall_width_scaled, wall_width_scaled, recipe ? recipe->fs2_wall_widths_mm : std::vector<double>{}, resolved)) {
                             const std::optional<Rainbow16FullSpectrum::ResolvedLayerSlot> cadence_slot =
                                 recipe_book.resolve_layer_slot(painted_tool_id, int(layer_id), physical_slots);
                             const int fallback_slot = cadence_slot && Rainbow16FullSpectrum::is_valid_slot(cadence_slot->slot) ?
@@ -1165,7 +1192,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
     // Returns MM segmentation based on painting in MM segmentation gizmo
     std::vector<std::vector<ExPolygons>> segmentation = multi_material_segmentation_by_painting(print_object, throw_on_cancel);
     rainbow16_resolve_full_spectrum_segmentation_to_physical(
-        print_object.print()->config(),
+        print_object, print_object.print()->config(),
         print_object.print()->default_region_config(),
         segmentation,
         throw_on_cancel);

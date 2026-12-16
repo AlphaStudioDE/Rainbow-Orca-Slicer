@@ -1,4 +1,5 @@
 #include "GLGizmoMmuSegmentation.hpp"
+#include "libslic3r/PrismFlowSlots.hpp"
 
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -573,7 +574,15 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
     const float item_spacing = m_imgui->scaled(0.8f);
     size_t n_extruder_colors = std::min<size_t>(m_physical_extruder_count, GLGizmoMmuSegmentation::EXTRUDERS_LIMIT);
     n_extruder_colors = std::min(n_extruder_colors, m_extruders_colors.size());
+    const auto layout = wxGetApp().preset_bundle && wxGetApp().preset_bundle->use_rainbow16_filament_mapping() ?
+        PrismSlots::read(wxGetApp().preset_bundle->filament_ams_list) : PrismSlots::Layout{};
+    const bool mixed = layout.complete();
+    if (mixed && m_selected_extruder_idx >= 0 && !layout.visible(m_selected_extruder_idx))
+        m_selected_extruder_idx = 0;
+    int visible_index = -1;
     for (int extruder_idx = 0; extruder_idx < n_extruder_colors; extruder_idx++) {
+        if (mixed && !layout.visible(extruder_idx)) continue;
+        ++visible_index;
         const ColorRGBA &extruder_color = m_extruders_colors[extruder_idx];
         ImVec4           color_vec      = ImGuiWrapper::to_ImVec4(extruder_color);
         std::string color_label = std::string("##extruder color ") + std::to_string(extruder_idx);
@@ -583,8 +592,8 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
         const ImVec2 button_size(max_label_size.x + m_imgui->scaled(0.5f),0.f);
 
         float button_offset = start_pos_x;
-        if (extruder_idx % max_filament_items_per_line != 0) {
-            button_offset += filament_item_width * (extruder_idx % max_filament_items_per_line);
+        if (visible_index % max_filament_items_per_line != 0) {
+            button_offset += filament_item_width * (visible_index % max_filament_items_per_line);
             ImGui::SameLine(button_offset);
         }
 
