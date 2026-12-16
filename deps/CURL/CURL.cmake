@@ -28,6 +28,15 @@ if (WIN32)
   #set(_curl_platform_flags  ${_curl_platform_flags} -DCMAKE_USE_SCHANNEL=ON)
   set(_curl_platform_flags  ${_curl_platform_flags} -DCMAKE_USE_OPENSSL=ON -DCURL_CA_PATH:STRING=none)
 elseif (APPLE)
+  # Clang searches Homebrew headers before CMake's -isystem include paths.
+  # Use the same headers and libraries as the final static link.
+  if (OPENSSL_PKG)
+    list(APPEND _curl_platform_flags
+      "-DCMAKE_C_FLAGS:STRING=-I${DESTDIR}/include"
+      "-DOPENSSL_INCLUDE_DIR:PATH=${DESTDIR}/include"
+      "-DOPENSSL_SSL_LIBRARY:FILEPATH=${DESTDIR}/lib/libssl.a"
+      "-DOPENSSL_CRYPTO_LIBRARY:FILEPATH=${DESTDIR}/lib/libcrypto.a")
+  endif()
   set(_curl_platform_flags 
     
     ${_curl_platform_flags}

@@ -29,7 +29,8 @@ jobs:
         id: deps
         with:
           path: deps/build/*/OrcaSlicer_dep
-          key: ${{ inputs.runner }}-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
+          key: ${{ inputs.runner }}-v2-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
+          restore-keys: ${{ inputs.runner }}-v1-c56bf8df2dc3533796290404f4109ca6ef51e1c71912a4232a0552f0a161b657
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -38,7 +39,25 @@ jobs:
         run: npm ci --prefix .github/mac-progress --ignore-scripts --no-audit --no-fund
       - name: Build dependencies
         if: steps.deps.outputs.cache-hit != 'true'
-        run: node .github/mac-progress/monitor.mjs deps bash build_release_macos.sh -dx -a "$(uname -m)" -t 11.0
+        run: |
+          arch=$(uname -m)
+          if [[ -f deps/build/$arch/OrcaSlicer_dep/usr/local/lib/libcurl.a ]]; then
+            cmake -S deps -B "deps/build/$arch" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_IGNORE_PREFIX_PATH=/opt/local:/usr/local:/opt/homebrew
+            cmake --build "deps/build/$arch" --config Release --target dep_CURL
+          else
+            node .github/mac-progress/monitor.mjs deps bash build_release_macos.sh -dx -a "$arch" -t 11.0
+          fi
+      - name: Check static curl and OpenSSL compatibility
+        run: |
+          lib="deps/build/$(uname -m)/OrcaSlicer_dep/usr/local/lib"
+          nm -u "$lib/libcurl.a" > curl-imports.txt
+          nm -gU "$lib/libssl.a" "$lib/libcrypto.a" > ssl-exports.txt
+          for sym in _EVP_PKEY_get_id _SSL_CTX_load_verify_dir _SSL_CTX_load_verify_file _SSL_get1_peer_certificate; do
+            if grep -qw "$sym" curl-imports.txt && ! grep -qw "$sym" ssl-exports.txt; then
+              echo "::error::curl requires missing OpenSSL symbol $sym"
+              exit 1
+            fi
+          done
       - name: Save dependencies before building the app
         if: steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
