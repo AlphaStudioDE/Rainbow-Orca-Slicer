@@ -1,8 +1,12 @@
 import {spawn,execFileSync} from "node:child_process";
 import {writeFileSync} from "node:fs";
 import {join} from "node:path";
-const [phase, command, ...args] = process.argv.slice(2);
-if (!["deps","app"].includes(phase) || !command) throw Error("missing build command");
+const phase = process.env.INPUT_PHASE;
+const arch = execFileSync("uname",["-m"],{encoding:"utf8"}).trim();
+const command = "bash";
+const args = phase==="probe" ? ["-c","exit 0"] :
+  ["build_release_macos.sh",...(phase==="app" ? ["-s","-n","-x"] : ["-dx"]),"-a",arch,"-t","11.0"];
+if (!["deps","app","probe"].includes(phase) || !command) throw Error("missing build command");
 const root = process.env.RUNNER_TEMP || process.cwd();
 const file = join(root, phase + "-status.json");
 const started = Date.now();
@@ -18,14 +22,16 @@ async function report(done=false) {
     if (!done && sample++ % 6 !== 0) return;
     if (publishing) return;
     writeFileSync(file, JSON.stringify(status)+"\n");
-    if (!process.env.ACTIONS_RUNTIME_TOKEN) return;
+    if (!process.env.ACTIONS_RUNTIME_TOKEN) throw Error("artifact service unavailable");
     const {DefaultArtifactClient} = await import("@actions/artifact");
     const name = ["progress",process.env.GITHUB_RUN_ATTEMPT,phase,Date.now(),paths.length,"objects",status.occt,"OCCT"].join("-");
     publishing = new DefaultArtifactClient().uploadArtifact(name,[file],root,{retentionDays:1});
     try { await publishing; } finally { publishing = undefined; }
-  } catch (e) { console.warn("Progress snapshot unavailable:",e.message); }
+  } catch (e) { console.warn("Progress snapshot unavailable:",e.message); if(phase==="probe")process.exitCode=1; }
 }
-const child=spawn(command,args,{stdio:"inherit"});
+const env = {...process.env};
+for(const key of ["ACTIONS_RUNTIME_TOKEN","ACTIONS_RESULTS_URL","ACTIONS_RUNTIME_URL"]) delete env[key];
+const child=spawn(command,args,{stdio:"inherit",env});
 const timer=setInterval(report,90000);
 child.once("exit",async code=>{
   clearInterval(timer);

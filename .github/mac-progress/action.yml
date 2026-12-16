@@ -1,0 +1,9 @@
+name: Report build progress
+description: Publish object counts independently of the console log
+inputs:
+  phase:
+    required: true
+    description: deps, app or probe
+runs:
+  using: node24
+  main: monitor.mjs
