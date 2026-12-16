@@ -30,21 +30,15 @@ jobs:
         with:
           path: deps/build/*/OrcaSlicer_dep
           key: ${{ inputs.runner }}-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install optional progress reporter
+        continue-on-error: true
+        run: npm ci --prefix .github/mac-progress --ignore-scripts --no-audit --no-fund
       - name: Build dependencies
         if: steps.deps.outputs.cache-hit != 'true'
-        run: |
-          set -eo pipefail
-          (
-            while sleep 90; do
-              date -u
-              df -h "$PWD" | tail -1
-              ps -axo pid,etime,pcpu,comm | grep -E 'clang|ninja|cmake|ld$' | head -15 || true
-              find deps/build -name '*.o' | wc -l
-            done
-          ) &
-          monitor=$!
-          trap 'kill "$monitor" 2>/dev/null || true' EXIT
-          bash build_release_macos.sh -dx -a "$(uname -m)" -t 11.0
+        run: node .github/mac-progress/monitor.mjs deps bash build_release_macos.sh -dx -a "$(uname -m)" -t 11.0
       - name: Save dependencies before building the app
         if: steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -54,7 +48,7 @@ jobs:
       - name: Build and verify Rainbow Orca
         run: |
           arch=$(uname -m)
-          bash ./build_release_macos.sh -s -n -x -a "$arch" -t 11.0
+          node .github/mac-progress/monitor.mjs app bash ./build_release_macos.sh -s -n -x -a "$arch" -t 11.0
           app="build/$arch/OrcaSlicer/OrcaSlicer.app"
           test -d "$app/Contents/Resources"
           bin=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
