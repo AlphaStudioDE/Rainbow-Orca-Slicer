@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   macos:
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
@@ -23,7 +23,7 @@ jobs:
         id: deps
         with:
           path: deps/build/arm64/OrcaSlicer_dep
-          key: mac15-arm64-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
+          key: mac26-arm64-v1-${{ hashFiles('deps/**', 'build_release_macos.sh') }}
       - name: Build dependencies
         if: steps.deps.outputs.cache-hit != 'true'
         run: bash build_release_macos.sh -dx -a arm64 -t 11.0
