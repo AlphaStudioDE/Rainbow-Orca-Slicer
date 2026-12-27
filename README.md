@@ -1,5 +1,13 @@
 # Rainbow Orca Slicer
 
+<p align="center">
+  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-Windows-x64.exe"><img src="docs/download/windows-x64.svg" width="268" alt="Download for Windows (x64 · EXE installer)"></a>
+  &nbsp;
+  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-Linux-x86_64.AppImage"><img src="docs/download/linux-x86_64.svg" width="268" alt="Download for Linux (x86_64 · AppImage)"></a>
+  <br>
+  <sub>2.4.0-dev · PrismFlow Preview 3 &nbsp;·&nbsp; <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/tag/v2.4.0-dev-prismflow.3">Release notes &amp; SHA-256</a></sub>
+</p>
+
 > **[View our Snapmaker Innovation Fund Phase 2 entry — Rainbow Spectrum](https://forum.snapmaker.com/t/rainbow-spectrum-aka-full-spectrum-2-0-optical-color-blending-for-the-snapmaker-u1/44279/1)**
 
 <p align="center">
