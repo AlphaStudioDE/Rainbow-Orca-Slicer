@@ -1,9 +1,11 @@
 # Rainbow Orca Slicer
 
 <p align="center">
-  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-Windows-x64.exe"><img src="docs/download/windows-x64.svg" width="268" alt="Download for Windows (x64 · EXE installer)"></a>
-  &nbsp;
-  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-Linux-x86_64.AppImage"><img src="docs/download/linux-x86_64.svg" width="268" alt="Download for Linux (x86_64 · AppImage)"></a>
+  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-Windows-x64.exe"><img src="docs/download/windows-x64.svg" width="268" alt="Download for Windows (x64 · EXE installer)"></a>&nbsp;
+  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-Linux-x86_64.AppImage"><img src="docs/download/linux-x86_64.svg" width="268" alt="Download for Linux (x86_64 · AppImage)"></a>&nbsp;
+  <br>
+  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-macOS-arm64.zip"><img src="docs/download/macos-arm64.svg" width="268" alt="Download for macOS (Apple Silicon · arm64 ZIP)"></a>&nbsp;
+  <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/download/v2.4.0-dev-prismflow.3/Rainbow-Orca-Slicer-2.4.0-dev-PrismFlow-3-macOS-x86_64.zip"><img src="docs/download/macos-x86_64.svg" width="268" alt="Download for macOS (Intel · x86_64 ZIP)"></a>&nbsp;
   <br>
   <sub>2.4.0-dev · PrismFlow Preview 3 &nbsp;·&nbsp; <a href="https://github.com/AlphaStudioDE/Rainbow-Orca-Slicer/releases/tag/v2.4.0-dev-prismflow.3">Release notes &amp; SHA-256</a></sub>
 </p>
