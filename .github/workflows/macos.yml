@@ -26,6 +26,15 @@ jobs:
           c++ -std=c++17 -Isrc -Ideps_src tests/prismflow/sync.cpp -o sync-check
           ./sync-check < tests/prismflow/layouts.jsonl
       - run: brew install automake texinfo libtool ninja
+      # CMake 4.5 rejects Boost 1.84's source_group for boost/locale.hpp.
+      - name: Use CMake 4.3.2 for Boost 1.84
+        run: |
+          echo 'cmake==4.3.2 --hash=sha256:f8f570813753ed4564928cf45c4c13c31e46b3e66b1a07fe695cb9f7b7af185e' > "$RUNNER_TEMP/cmake.txt"
+          python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: \
+            --require-hashes -r "$RUNNER_TEMP/cmake.txt" --target "$RUNNER_TEMP/cmake-wheel"
+          cmake_bin="$RUNNER_TEMP/cmake-wheel/cmake/data/bin"
+          "$cmake_bin/cmake" --version
+          echo "$cmake_bin" >> "$GITHUB_PATH"
       - uses: actions/cache/restore@v4
         id: deps
         with:
