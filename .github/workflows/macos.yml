@@ -6,7 +6,8 @@ on:
         type: choice
         options: [macos-15-intel, macos-26, macos-15]
         default: macos-15-intel
-concurrency: rainbow-orca-macos
+run-name: Rainbow Orca macOS (${{ inputs.runner }})
+concurrency: rainbow-orca-macos-${{ inputs.runner }}
 permissions:
   contents: read
 jobs:
