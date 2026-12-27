@@ -64,6 +64,8 @@ struct SlotColor
 {
     int slot = 1;
     std::string color;
+    int head = 0; // 1-based when known. Zero uses the legacy Rainbow16 grouping.
+    int effective_head() const { return head == 0 ? head_for_slot(slot) : head; }
 };
 
 enum class RecipeSuggestionMode
@@ -115,11 +117,35 @@ std::string predict_wall_stack_color(const std::vector<std::string> &front_to_ba
                                      const std::vector<TdSample> &td_samples,
                                      double wall_width_mm = 0.42);
 
+// Zero means the requested walls already fill the stack. A missing value
+// means a single extra bead would be outside the nozzle's printable range.
+std::optional<double> compensation_width_mm(double missing_mm, double layer_height_mm,
+                                             double min_width_mm, double max_width_mm);
+
+struct WallWidthLimits
+{
+    double min_mm;
+    double max_mm;
+    bool contains(double width) const { return width >= min_mm - 1e-6 && width <= max_mm + 1e-6; }
+};
+
+WallWidthLimits wall_width_limits(double nozzle_mm, double nominal_mm);
+
+struct DesignConstraints
+{
+    std::vector<SlotColor> inventory;
+    bool compensate = false;
+    double nominal_width_mm = 0.42;
+    double layer_height_mm = 0.20;
+    std::vector<double> nozzle_diameters_mm; // indexed by physical head, not global slot
+};
+
 // Slot roles are explicitly assigned by the user, never inferred from RGB or head number.
 // Slots are ordered C, M, Y, W. Spectra are unmeasured design targets.
 std::vector<MixSuggestion> suggest_designed_cmy_recipes(const std::string &target_color,
     const std::vector<int> &cmyw_slots, double min_width_mm, double max_width_mm,
-    double white_width_mm, bool limit_to_one_slot_per_head, size_t max_results = 4);
+    double white_width_mm, bool limit_to_one_slot_per_head, size_t max_results = 4,
+    const DesignConstraints &constraints = {});
 
 class RecipeBook
 {

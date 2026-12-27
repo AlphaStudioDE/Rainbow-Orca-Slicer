@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <locale>
 #include <map>
 #include <set>
 #include <sstream>
@@ -88,13 +89,11 @@ int parse_int_or(const std::string &value, int fallback)
 
 double parse_double_or(const std::string &value, double fallback)
 {
-    try {
-        size_t parsed = 0;
-        const double out = std::stod(value, &parsed);
-        return parsed == value.size() ? out : fallback;
-    } catch (...) {
-        return fallback;
-    }
+    // Recipe fields are comma-separated even on systems using decimal commas.
+    std::istringstream input(value);
+    input.imbue(std::locale::classic());
+    double out = 0.;
+    return (input >> out) && input.eof() && std::isfinite(out) ? out : fallback;
 }
 
 struct Rgb
@@ -430,17 +429,19 @@ int visible_surface_component_slot(const Recipe &recipe, const std::vector<SlotC
     return best_slot != 0 ? best_slot : fallback_slot;
 }
 
-std::vector<int> balanced_cadence_slots(const Recipe &recipe)
+// Only materialize the requested window. Weights can be much larger than
+// the number of printed layers, especially for explicit optical widths.
+std::vector<int> balanced_cadence_slots(const Recipe &recipe, int layer_index, int count)
 {
     struct Entry
     {
         int slot = 0;
         int weight = 0;
-        int deficit = 0;
+        int64_t deficit = 0;
     };
 
     std::vector<Entry> entries;
-    int total_weight = 0;
+    int64_t total_weight = 0;
     for (const Component &component : recipe.components) {
         if (!is_valid_slot(component.slot) || component.weight <= 0)
             continue;
@@ -452,8 +453,12 @@ std::vector<int> balanced_cadence_slots(const Recipe &recipe)
         return {};
 
     std::vector<int> cadence;
-    cadence.reserve(size_t(total_weight));
-    for (int step = 0; step < total_weight; ++step) {
+    const int64_t start = std::max(0, layer_index) % total_weight;
+    const int64_t end = start + std::min<int64_t>(count, total_weight);
+    for (int64_t step = 0; step < end; ++step) {
+        if (step == total_weight)
+            for (Entry &entry : entries)
+                entry.deficit = 0;
         int best_idx = -1;
         for (int idx = 0; idx < int(entries.size()); ++idx) {
             entries[size_t(idx)].deficit += entries[size_t(idx)].weight;
@@ -466,7 +471,8 @@ std::vector<int> balanced_cadence_slots(const Recipe &recipe)
         }
 
         Entry &chosen = entries[size_t(best_idx)];
-        cadence.push_back(chosen.slot);
+        if (step >= start)
+            cadence.push_back(chosen.slot);
         chosen.deficit -= total_weight;
     }
 
@@ -500,6 +506,7 @@ bool is_hidden_tool_id(int tool_id, int physical_slots)
 std::string make_recipe_key(uint64_t stable_id)
 {
     std::ostringstream ss;
+    ss.imbue(std::locale::classic());
     ss << "fs_" << stable_id;
     return ss.str();
 }
@@ -522,7 +529,8 @@ void normalize_recipe(Recipe &recipe)
             continue;
         const int weight = std::max(0, component.weight);
         if (weight > 0)
-            slot_weights[component.slot] += weight;
+            slot_weights[component.slot] = int(std::min<int64_t>(
+                int64_t(slot_weights[component.slot]) + weight, std::numeric_limits<int>::max()));
     }
 
     recipe.components.clear();
@@ -603,13 +611,55 @@ ValidationResult validate_recipe(const Recipe &recipe)
 }
 
 
+WallWidthLimits wall_width_limits(double nozzle_mm, double nominal_mm)
+{
+    if (!std::isfinite(nozzle_mm) || nozzle_mm <= 0.) nozzle_mm = 0.4;
+    return {std::max(0.20, 0.60 * nozzle_mm), std::min(2., std::max(nominal_mm, 1.50 * nozzle_mm))};
+}
+
+std::optional<double> compensation_width_mm(double missing_mm, double layer_height_mm,
+                                             double min_width_mm, double max_width_mm)
+{
+    if (!std::isfinite(missing_mm) || !std::isfinite(layer_height_mm) || layer_height_mm <= 0. ||
+        !(min_width_mm > 0. && min_width_mm <= max_width_mm))
+        return std::nullopt;
+    if (missing_mm <= 1e-6)
+        return 0.;
+    // An additional rounded bead occupies its spacing, not its full width.
+    const double width = missing_mm + layer_height_mm * (1. - std::acos(-1.) / 4.);
+    if (width < min_width_mm - 1e-6 || width > max_width_mm + 1e-6)
+        return std::nullopt;
+    return width;
+}
+
 std::vector<MixSuggestion> suggest_designed_cmy_recipes(const std::string &target,
-    const std::vector<int> &slots, double lo, double hi, double white, bool distinct_heads, size_t count)
+    const std::vector<int> &slots, double lo, double hi, double white, bool distinct_heads, size_t count,
+    const DesignConstraints &constraints)
 {
     if (slots.size()!=4 || std::set<int>(slots.begin(),slots.end()).size()!=4 ||
-        !(lo>=0.05 && lo<=white && white<=hi && hi<=2.) || !count)
+        !(lo >= 0.05 && lo <= hi && hi <= 2.) || !count)
         return {};
-    for (int slot:slots) if (!is_valid_slot(slot)) return {};
+    std::array<int, 4> physical_heads{};
+    std::array<WallWidthLimits, 4> limits{};
+    const auto &nozzles = constraints.nozzle_diameters_mm;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (!is_valid_slot(slots[i])) return {};
+        physical_heads[i] = head_for_slot(slots[i]);
+        if (!constraints.inventory.empty()) {
+            auto it = std::find_if(constraints.inventory.begin(), constraints.inventory.end(),
+                                   [&](const SlotColor &s) { return s.slot == slots[i]; });
+            if (it == constraints.inventory.end()) return {};
+            physical_heads[i] = it->effective_head();
+        }
+        if (physical_heads[i] < 1 || physical_heads[i] > head_count) return {};
+        limits[i] = {lo, hi};
+        if (!nozzles.empty()) {
+            const size_t head = nozzles.size() == 1 ? 0 : size_t(physical_heads[i] - 1);
+            if (head >= nozzles.size()) return {};
+            limits[i] = wall_width_limits(nozzles[head], constraints.nominal_width_mm);
+        }
+    }
+    if (!limits[3].contains(white)) return {};
     prusa_fdm_mixer::LAB goal;
     try { goal=lab_from_color_or_throw(target); } catch (const std::exception &) { return {}; }
 
@@ -624,14 +674,24 @@ std::vector<MixSuggestion> suggest_designed_cmy_recipes(const std::string &targe
         {.4479,.175,0,83.70},{.1649,.061,0,80.21},
         {.04677,.017,0,78.28},{.01136,.0041,0,71.61}};
     const double dye[][4]={{620,50,90,.58},{530,45,45,.52},{440,100,55,.49}};
-    std::vector<double> widths{0.,lo};
-    for(double w=lo+.02;w<hi-1e-8;w+=.02) widths.push_back(w);
-    if(hi>lo+1e-8) widths.push_back(hi);
+    // Every color can be omitted. Each included color uses the limits of
+    // the nozzle feeding that slot, including on mixed 0.4/0.6 mm printers.
+    std::array<std::vector<double>, 3> widths;
+    for (size_t j = 0; j < widths.size(); ++j) {
+        const auto bounds = limits[j];
+        widths[j] = {0.};
+        if (bounds.min_mm > bounds.max_mm) continue;
+        widths[j].push_back(bounds.min_mm);
+        for (double w = bounds.min_mm + .02; w < bounds.max_mm - 1e-8; w += .02)
+            widths[j].push_back(w);
+        if (bounds.max_mm > bounds.min_mm + 1e-8)
+            widths[j].push_back(bounds.max_mm);
+    }
     using Spectrum=std::array<double,16>;
     std::vector<Spectrum> transmission[3];
     double reference[3]={};
     for(auto &s:samples) for(int k=0;k<3;++k) reference[k]+=s[k]*s[3];
-    for(int j=0;j<3;++j) for(double w:widths) {
+    for(int j=0;j<3;++j) for(double w:widths[j]) {
         Spectrum t{};
         const auto &d=dye[j];
         for(int i=0;i<16;++i) {
@@ -642,19 +702,26 @@ std::vector<MixSuggestion> suggest_designed_cmy_recipes(const std::string &targe
         transmission[j].push_back(t);
     }
     std::vector<MixSuggestion> best;
-    for(size_t c=0;c<widths.size();++c)
-    for(size_t m=0;m<widths.size();++m)
-    for(size_t y=0;y<widths.size();++y) {
+    for(size_t c=0;c<widths[0].size();++c)
+    for(size_t m=0;m<widths[1].size();++m)
+    for(size_t y=0;y<widths[2].size();++y) {
         if(!(c||m||y)) continue;
         const size_t idx[]={c,m,y};
-        unsigned heads=1u<<head_for_slot(slots[3]);
+        unsigned heads=1u << physical_heads[3];
         bool conflict=false;
         for(int j=0;j<3;++j) if(idx[j]) {
-            unsigned bit=1u<<head_for_slot(slots[j]);
+            unsigned bit=1u << physical_heads[j];
             conflict |= (heads & bit)!=0;
             heads |= bit;
         }
         if(distinct_heads && conflict) continue;
+        if (constraints.compensate) {
+            double missing = constraints.nominal_width_mm - white;
+            for (size_t j = 0; j < widths.size(); ++j)
+                if (idx[j] != 0) missing += constraints.nominal_width_mm - widths[j][idx[j]];
+            if (!compensation_width_mm(missing, constraints.layer_height_mm, limits[3].min_mm, limits[3].max_mm))
+                continue;
+        }
         double xyz[3]={};
         for(int i=0;i<16;++i) {
             const double power=samples[i][3]*transmission[0][c][i]*transmission[1][m][i]*transmission[2][y][i];
@@ -672,14 +739,15 @@ std::vector<MixSuggestion> suggest_designed_cmy_recipes(const std::string &targe
         r.optical_profile="petg-cmyw-design-v1";
         r.mixing_mode=2;
         for(int j=0;j<4;++j) {
-            double w=j==3?white:widths[idx[j]];
+            double w=j==3?white:widths[j][idx[j]];
             if(!w) continue;
             r.components.push_back({slots[j],int(std::lround(w*1000))});
             r.fs2_wall_slots.push_back(slots[j]);
             r.fs2_wall_widths_mm.push_back(w);
         }
         a.wall_width_mm=r.fs2_outer_wall_width_mm=r.fs2_wall_widths_mm.front();
-        a.nominal_wall_width_mm=white;
+        r.compensate_backing = constraints.compensate;
+        a.nominal_wall_width_mm = constraints.nominal_width_mm;
         a.mixed_color=a.wall_color=r.preview_color=lab_to_upper_hex(lab);
         a.error=a.wall_error=error;
         best.insert(std::upper_bound(best.begin(),best.end(),error,
@@ -772,6 +840,7 @@ std::vector<MixSuggestion> suggest_recipes_for_color(const std::string &target_c
     struct ParsedSlot
     {
         int slot = 0;
+        int head = 0;
         std::string color;
         prusa_fdm_mixer::LAB lab {};
         double td = 0.45;
@@ -798,6 +867,9 @@ std::vector<MixSuggestion> suggest_recipes_for_color(const std::string &target_c
             continue;
         ParsedSlot parsed_slot;
         parsed_slot.slot = slot_color.slot;
+        parsed_slot.head = slot_color.effective_head();
+        if (parsed_slot.head < 1 || parsed_slot.head > head_count)
+            continue;
         parsed_slot.color = slot_color.color;
         try {
             parsed_slot.lab = lab_from_color_or_throw(slot_color.color);
@@ -833,7 +905,7 @@ std::vector<MixSuggestion> suggest_recipes_for_color(const std::string &target_c
         auto selected_wall_slots_use_unique_heads = [&]() {
             std::set<int> seen_heads;
             for (const int slot_index : wall_slot_indexes) {
-                const int head = head_for_slot(parsed_slots[size_t(slot_index)].slot);
+                const int head = parsed_slots[size_t(slot_index)].head;
                 if (head <= 0)
                     return false;
                 if (!seen_heads.insert(head).second)
@@ -941,10 +1013,10 @@ std::vector<MixSuggestion> suggest_recipes_for_color(const std::string &target_c
             }
             for (int i = start; i <= int(parsed_slots.size()) - choose; ++i) {
                 if (limit_to_one_slot_per_head) {
-                    const int candidate_head = head_for_slot(parsed_slots[size_t(i)].slot);
+                    const int candidate_head = parsed_slots[size_t(i)].head;
                     bool duplicate_head = false;
                     for (const int selected_index : wall_slot_indexes) {
-                        if (head_for_slot(parsed_slots[size_t(selected_index)].slot) == candidate_head) {
+                        if (parsed_slots[size_t(selected_index)].head == candidate_head) {
                             duplicate_head = true;
                             break;
                         }
@@ -1119,7 +1191,7 @@ std::vector<MixSuggestion> suggest_recipes_for_color(const std::string &target_c
     auto selected_slots_use_unique_heads = [&]() {
         std::set<int> seen_heads;
         for (const int slot_index : slot_indexes) {
-            const int head = head_for_slot(parsed_slots[size_t(slot_index)].slot);
+            const int head = parsed_slots[size_t(slot_index)].head;
             if (head <= 0)
                 return false;
             if (!seen_heads.insert(head).second)
@@ -1138,10 +1210,10 @@ std::vector<MixSuggestion> suggest_recipes_for_color(const std::string &target_c
         }
         for (int i = start; i <= int(parsed_slots.size()) - choose; ++i) {
             if (limit_to_one_slot_per_head) {
-                const int candidate_head = head_for_slot(parsed_slots[size_t(i)].slot);
+                const int candidate_head = parsed_slots[size_t(i)].head;
                 bool duplicate_head = false;
                 for (const int selected_index : slot_indexes) {
-                    if (head_for_slot(parsed_slots[size_t(selected_index)].slot) == candidate_head) {
+                    if (parsed_slots[size_t(selected_index)].head == candidate_head) {
                         duplicate_head = true;
                         break;
                     }
@@ -1263,12 +1335,11 @@ std::optional<ResolvedLayerSlot> RecipeBook::resolve_layer_slot(int tool_id, int
     if (recipe == nullptr)
         return std::nullopt;
 
-    const std::vector<int> cadence = balanced_cadence_slots(*recipe);
+    const std::vector<int> cadence = balanced_cadence_slots(*recipe, layer_index, 1);
     if (cadence.empty())
         return std::nullopt;
 
-    const int normalized_layer = layer_index < 0 ? 0 : layer_index;
-    const int slot = cadence[size_t(normalized_layer) % cadence.size()];
+    const int slot = cadence.front();
     if (slot > physical_slots)
         return std::nullopt;
     return ResolvedLayerSlot { slot, head_for_slot(slot) };
@@ -1339,7 +1410,7 @@ std::vector<ResolvedLayerSlot> RecipeBook::resolve_wall_slots(int tool_id,
             return out;
     }
 
-    std::vector<int> cadence = balanced_cadence_slots(*recipe);
+    const std::vector<int> cadence = balanced_cadence_slots(*recipe, layer_index, wall_count);
     if (cadence.empty()) {
         const int visible_slot = visible_surface_component_slot(*recipe, slot_colors);
         if (is_valid_slot(visible_slot))
@@ -1391,19 +1462,18 @@ std::vector<ResolvedLayerSlot> RecipeBook::resolve_wall_slots(int tool_id,
     }
 
     if (selected_slots.empty()) {
-        const int normalized_layer = layer_index < 0 ? 0 : layer_index;
         const int visible_slot = visible_surface_component_slot(*recipe, slot_colors);
         if (is_valid_slot(visible_slot))
             selected_slots.push_back(visible_slot);
 
         for (size_t wall = selected_slots.empty() ? 0 : 1; wall < resolved_wall_count; ++wall) {
-            const int slot = cadence[(size_t(normalized_layer) + wall) % cadence.size()];
+            const int slot = cadence[wall];
             if (is_valid_slot(slot) && (slot_colors.empty() || has_slot_color(slot)))
                 selected_slots.push_back(slot);
         }
 
         if (selected_slots.empty()) {
-            const int slot = cadence[size_t(normalized_layer) % cadence.size()];
+            const int slot = cadence.front();
             if (is_valid_slot(slot))
                 selected_slots.push_back(slot);
         }
@@ -1456,6 +1526,7 @@ std::vector<size_t> RecipeBook::enabled_recipe_indexes() const
 std::string serialize_recipe_book(RecipeBook &book)
 {
     std::ostringstream ss;
+    ss.imbue(std::locale::classic());
     ss << std::setprecision(17);
     bool first = true;
 
@@ -1510,12 +1581,17 @@ bool deserialize_recipe_book(const std::string &serialized, RecipeBook &book, st
     }
 
     bool ok = true;
+    std::set<uint64_t> ids;
+    auto reject = [&](const char *message) {
+        ok = false;
+        if (warnings) warnings->emplace_back(message);
+    };
     for (const std::string &row : split(serialized, ';')) {
         if (row.empty())
             continue;
 
         Recipe recipe;
-        bool has_components = false;
+        std::set<char> fields;
 
         for (const std::string &token : split(row, ',')) {
             if (token.empty())
@@ -1523,6 +1599,10 @@ bool deserialize_recipe_book(const std::string &serialized, RecipeBook &book, st
 
             const char prefix = token.front();
             const std::string payload = token.substr(1);
+            if (std::string("uedmwboxnpsc").find(prefix) != std::string::npos && !fields.insert(prefix).second)
+                reject("Duplicate field in Full Spectrum recipe.");
+            if ((prefix == 'e' || prefix == 'd' || prefix == 'b') && payload != "0" && payload != "1")
+                reject("Invalid Full Spectrum recipe flag.");
             if (prefix == 'u') {
                 recipe.stable_id = parse_uint64_or(payload, 0);
             } else if (prefix == 'e') {
@@ -1530,9 +1610,13 @@ bool deserialize_recipe_book(const std::string &serialized, RecipeBook &book, st
             } else if (prefix == 'd') {
                 recipe.deleted = parse_int_or(payload, 0) != 0;
             } else if (prefix == 'm') {
-                recipe.mixing_mode = parse_int_or(payload, 0);
+                recipe.mixing_mode = parse_int_or(payload, -1);
+                if (recipe.mixing_mode < 0 || recipe.mixing_mode > 2)
+                    reject("Unknown Full Spectrum mixing mode.");
             } else if (prefix == 'w') {
-                recipe.fs2_outer_wall_width_mm = parse_double_or(payload, 0.0);
+                recipe.fs2_outer_wall_width_mm = parse_double_or(payload, -1.);
+                if (recipe.fs2_outer_wall_width_mm < 0.)
+                    reject("Invalid Full Spectrum outer wall width.");
             } else if (prefix == 'b') {
                 recipe.compensate_backing = payload == "1";
             } else if (prefix == 'o') {
@@ -1556,10 +1640,12 @@ bool deserialize_recipe_book(const std::string &serialized, RecipeBook &book, st
                 }
             } else if (prefix == 's') {
                 recipe.fs2_wall_slots.clear();
-                for (const std::string &slot_token : split(payload, '|'))
-                    recipe.fs2_wall_slots.push_back(parse_int_or(slot_token, 0));
+                for (const std::string &slot_token : split(payload, '|')) {
+                    const int slot = parse_int_or(slot_token, 0);
+                    if (!is_valid_slot(slot)) reject("Invalid Full Spectrum wall slot.");
+                    recipe.fs2_wall_slots.push_back(slot);
+                }
             } else if (prefix == 'c') {
-                has_components = true;
                 recipe.components.clear();
                 for (const std::string &component_token : split(payload, '|')) {
                     const size_t colon = component_token.find(':');
@@ -1572,11 +1658,17 @@ bool deserialize_recipe_book(const std::string &serialized, RecipeBook &book, st
 
                     const int slot = parse_int_or(component_token.substr(0, colon), 0);
                     const int weight = parse_int_or(component_token.substr(colon + 1), 0);
+                    if (!is_valid_slot(slot) || weight <= 0)
+                        reject("Invalid Full Spectrum component slot or weight.");
                     recipe.components.push_back({ slot, weight });
                 }
             }
         }
 
+        if (!ids.insert(recipe.stable_id).second)
+            reject("Duplicate Full Spectrum recipe ID.");
+        if ((fields.count('x') || fields.count('b') || fields.count('o')) && recipe.optical_profile.empty())
+            reject("Missing Full Spectrum optical profile.");
         normalize_recipe(recipe);
         const ValidationResult validation = validate_recipe(recipe);
         if (!validation.ok) {
@@ -1588,14 +1680,14 @@ bool deserialize_recipe_book(const std::string &serialized, RecipeBook &book, st
             continue;
         }
 
-        if (!has_components && warnings)
-            warnings->push_back("Full Spectrum recipe row has no components.");
-
         loaded.emplace_back(std::move(recipe));
     }
 
+    // Paint states reference positions in the enabled list. Dropping even one
+    // invalid row would silently recolor the rest of the painted model.
+    if (!ok) return false;
     book.replace_recipes(std::move(loaded));
-    return ok;
+    return true;
 }
 
 } // namespace Rainbow16FullSpectrum

@@ -2492,7 +2492,7 @@ static bool sidebar_use_rainbow16_filament_sections()
         return false;
 
     const ConfigOptionEnumGeneric *mode = cfg.option<ConfigOptionEnumGeneric>("rainbow_print_mode");
-    if (mode && mode->value != 0)
+    if (mode)
         return mode->value == 2;
 
     const ConfigOptionBool *enabled = cfg.option<ConfigOptionBool>("enable_rainbow16");
@@ -2512,7 +2512,7 @@ static int sidebar_rainbow_print_mode()
         return 0;
 
     const ConfigOptionEnumGeneric *mode = cfg.option<ConfigOptionEnumGeneric>("rainbow_print_mode");
-    if (mode && mode->value != 0)
+    if (mode)
         return mode->value;
 
     const ConfigOptionBool *enabled = cfg.option<ConfigOptionBool>("enable_rainbow16");
@@ -2563,7 +2563,7 @@ static wxString full_spectrum_components_label(const Rainbow16FullSpectrum::Reci
 
     wxString text = _L("Slots");
     text += " ";
-    int total_weight = 0;
+    int64_t total_weight = 0;
     for (const Rainbow16FullSpectrum::Component &component : recipe.components)
         total_weight += std::max(0, component.weight);
 
@@ -2577,7 +2577,7 @@ static wxString full_spectrum_components_label(const Rainbow16FullSpectrum::Reci
         }
     }
     if (total_weight > 0)
-        text += wxString::Format(" - %d-step cycle", total_weight);
+        text += wxString::Format(" - %lld-step cycle", static_cast<long long>(total_weight));
     return text;
 }
 
@@ -2601,6 +2601,8 @@ static int full_spectrum_mode_selection(const std::string &mode)
 struct FullSpectrumWallWidthRange
 {
     double nominal_mm = 0.42;
+    double layer_height_mm = 0.20;
+    std::vector<double> nozzle_diameters_mm;
     double min_mm = 0.24;
     double max_mm = 0.60;
 };
@@ -2613,11 +2615,14 @@ static FullSpectrumWallWidthRange full_spectrum_wall_width_range_from_presets()
     if (wxGetApp().preset_bundle) {
         const DynamicPrintConfig &printer_config = wxGetApp().preset_bundle->printers.get_edited_preset().config;
         if (const ConfigOptionFloats *nozzles = printer_config.option<ConfigOptionFloats>("nozzle_diameter")) {
+            range.nozzle_diameters_mm = nozzles->values;
             if (!nozzles->values.empty() && nozzles->get_at(0) > 0.0)
                 nozzle = nozzles->get_at(0);
         }
 
         const DynamicPrintConfig &print_config = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+        if (const auto *height = print_config.option<ConfigOptionFloat>("layer_height"))
+            range.layer_height_mm = height->value;
         double nominal = 0.0;
         if (const ConfigOptionFloatOrPercent *outer = print_config.option<ConfigOptionFloatOrPercent>("outer_wall_line_width")) {
             if (outer->value > 0.0)
@@ -2635,10 +2640,9 @@ static FullSpectrumWallWidthRange full_spectrum_wall_width_range_from_presets()
     }
 
     range.nominal_mm = std::clamp(range.nominal_mm, 0.20, 1.20);
-    range.min_mm = std::max(0.20, 0.60 * nozzle);
-    range.max_mm = std::max(range.nominal_mm, 1.50 * nozzle);
-    range.min_mm = std::min(range.min_mm, range.nominal_mm);
-    range.max_mm = std::clamp(range.max_mm, range.nominal_mm, 2.0);
+    const auto limits = Rainbow16FullSpectrum::wall_width_limits(nozzle, range.nominal_mm);
+    range.min_mm = limits.min_mm;
+    range.max_mm = limits.max_mm;
     return range;
 }
 
@@ -2705,6 +2709,7 @@ public:
             m_backing_width->Bind(wxEVT_TEXT, [this](wxCommandEvent&){ rebuild_suggestions(); });
             m_compensate = new wxCheckBox(this, wxID_ANY, "Restore missing thickness with a separate white wall");
             root->Add(m_compensate, 0, wxALL, FromDIP(6));
+            m_compensate->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&){ rebuild_suggestions(); });
             m_design_slots->Bind(wxEVT_TEXT, [this](wxCommandEvent&){ rebuild_suggestions(); });
         }
         m_limit_heads = new wxCheckBox(this, wxID_ANY, _L("Limit to 4 heads (max one slot per head)"));
@@ -2765,7 +2770,7 @@ public:
     {
         Rainbow16FullSpectrum::Recipe recipe = get_recipe();
         if (m_suggestions.empty()) {
-            error = m_no_close_mix_found ?
+            error = !m_design_error.empty() ? into_u8(m_design_error) : m_no_close_mix_found ?
                 "No close Full Spectrum mix could be calculated from the currently loaded physical slot colors." :
                 "No usable mix could be calculated. Check that at least two physical slots have valid colors.";
             return false;
@@ -2814,19 +2819,45 @@ private:
         m_used_full_spectrum_1_fallback = false;
         m_no_close_mix_found = false;
 
-        if (m_design_slots && !m_design_slots->GetValue().IsEmpty()) {
+        m_design_error.clear();
+        Rainbow16FullSpectrum::WallWidthLimits backing_limits{m_wall_width_range.min_mm, m_wall_width_range.max_mm};
+        const bool design = m_design_slots && !m_design_slots->GetValue().Trim().Trim(false).empty();
+        if (m_backing_width) m_backing_width->Enable(design);
+        if (m_compensate) m_compensate->Enable(design);
+        if (design) {
             double backing = 0.;
-            m_backing_width->GetValue().ToDouble(&backing);
+            wxString width = m_backing_width->GetValue();
+            width.Trim().Trim(false).Replace(",", ".");
             std::istringstream input(into_u8(m_design_slots->GetValue()));
             std::vector<int> slots(4);
             std::string extra;
             m_suggestions.clear();
-            if ((input >> slots[0] >> slots[1] >> slots[2] >> slots[3]) && !(input >> extra) &&
-                std::all_of(slots.begin(), slots.end(), [&](int id){
-                    return std::any_of(m_slot_colors.begin(), m_slot_colors.end(), [id](const auto &s){ return s.slot==id; });
-                }))
-                m_suggestions = Rainbow16FullSpectrum::suggest_designed_cmy_recipes(target, slots,
-                    m_wall_width_range.min_mm, m_wall_width_range.max_mm, backing, limit_heads);
+            if (!(input >> slots[0] >> slots[1] >> slots[2] >> slots[3]) || (input >> extra) ||
+                std::set<int>(slots.begin(), slots.end()).size() != slots.size() ||
+                !std::all_of(slots.begin(), slots.end(), [&](int id) {
+                    return std::any_of(m_slot_colors.begin(), m_slot_colors.end(), [id](const auto &s) { return s.slot == id; });
+                })) {
+                m_design_error = _L("Enter four distinct loaded slots in C M Y W order.");
+            } else {
+                const auto white = std::find_if(m_slot_colors.begin(), m_slot_colors.end(),
+                                                [&](const auto &s) { return s.slot == slots[3]; });
+                const auto &nozzles = m_wall_width_range.nozzle_diameters_mm;
+                const size_t head = size_t(white->effective_head() - 1);
+                if (head < nozzles.size())
+                    backing_limits = Rainbow16FullSpectrum::wall_width_limits(nozzles[head], m_wall_width_range.nominal_mm);
+                if (!width.ToCDouble(&backing) || !backing_limits.contains(backing)) {
+                    m_design_error = wxString::Format(_L("White backing width must be between %.3f and %.3f mm."),
+                                                      backing_limits.min_mm, backing_limits.max_mm);
+                } else {
+                    const Rainbow16FullSpectrum::DesignConstraints constraints{
+                        m_slot_colors, m_compensate->GetValue(), m_wall_width_range.nominal_mm,
+                        m_wall_width_range.layer_height_mm, nozzles};
+                    m_suggestions = Rainbow16FullSpectrum::suggest_designed_cmy_recipes(target, slots,
+                        m_wall_width_range.min_mm, m_wall_width_range.max_mm, backing, limit_heads, 4, constraints);
+                    if (m_suggestions.empty())
+                        m_design_error = _L("No printable wall stack. Check head assignments, backing width and compensation.");
+                }
+            }
         } else {
         m_suggestions = Rainbow16FullSpectrum::suggest_recipes_for_color(
             target,
@@ -2853,16 +2884,10 @@ private:
                     m_wall_width_range.min_mm,
                     m_wall_width_range.max_mm);
 
-            const bool should_use_fallback =
-                m_td_samples.empty() ||
-                m_suggestions.empty() ||
-                (!fallback_suggestions.empty() &&
-                 fallback_suggestions.front().error + 1.0 < m_suggestions.front().error);
-
-            if (should_use_fallback && suggestions_are_close_enough(fallback_suggestions)) {
+            if (suggestions_are_close_enough(fallback_suggestions)) {
                 m_suggestions = std::move(fallback_suggestions);
                 m_used_full_spectrum_1_fallback = true;
-            } else if (m_suggestions.empty()) {
+            } else {
                 m_suggestions.clear();
                 m_no_close_mix_found = true;
             }
@@ -2877,7 +2902,7 @@ private:
 
         if (m_suggestions.empty()) {
             auto *empty = new wxStaticText(m_suggestions_panel, wxID_ANY,
-                m_no_close_mix_found ?
+                !m_design_error.empty() ? m_design_error : m_no_close_mix_found ?
                     _L("No close mix could be calculated from the currently loaded slot colors.") :
                     _L("No mix found from the currently loaded slot colors."));
             empty->SetForegroundColour(muted);
@@ -2908,12 +2933,20 @@ private:
             auto *row_sizer = new wxBoxSizer(wxHORIZONTAL);
 
             wxString label = full_spectrum_components_label(suggestion.recipe);
-            if (suggestion.recipe.mixing_mode == 2 && suggestion.wall_width_mm > 0.0)
+            if (suggestion.recipe.compensate_backing) {
+                double missing = 0.;
+                for (double width : suggestion.recipe.fs2_wall_widths_mm)
+                    missing += m_wall_width_range.nominal_mm - width;
+                const auto bead = Rainbow16FullSpectrum::compensation_width_mm(
+                    missing, m_wall_width_range.layer_height_mm, backing_limits.min_mm, backing_limits.max_mm);
+                if (bead && *bead > 0.)
+                    label += wxString::Format(_L(" + W %.3f mm"), *bead);
+                else
+                    label += _L(" (no extra wall needed)");
+            } else if (suggestion.recipe.optical_profile.empty() && suggestion.recipe.mixing_mode == 2 && suggestion.wall_width_mm > 0.0) {
                 label += wxString::Format(" - %s %.2f mm", _L("outer"), suggestion.wall_width_mm);
-            if (suggestion.error < 1.0)
-                label += " - " + _L("exact");
-            else
-                label += wxString::Format(" - %s %.0f", _L("distance"), suggestion.error);
+            }
+            label += wxString::Format(" - %s %.1f", _L("estimated distance"), suggestion.error);
 
             auto *radio = new wxRadioButton(row, wxID_ANY, label, wxDefaultPosition, wxDefaultSize, i == 0 ? wxRB_GROUP : 0);
             radio->SetForegroundColour(text);
@@ -2946,6 +2979,7 @@ private:
     int m_selected_suggestion = -1;
     bool m_used_full_spectrum_1_fallback = false;
     bool m_no_close_mix_found = false;
+    wxString m_design_error;
     wxTextCtrl *m_name = nullptr;
     wxColourPickerCtrl *m_color = nullptr;
     wxTextCtrl *m_backing_width = nullptr;
@@ -3200,9 +3234,18 @@ void Sidebar::add_full_spectrum_recipe()
     std::vector<Rainbow16FullSpectrum::SlotColor> slot_colors;
     if (const ConfigOptionStrings *colors = project_config.option<ConfigOptionStrings>("filament_colour")) {
         const size_t count = std::min<size_t>(sidebar_real_full_spectrum_slot_count(), colors->values.size());
+        const auto &trays = wxGetApp().preset_bundle->filament_ams_list;
+        const auto layout = sidebar_use_rainbow16_filament_sections() ? PrismSlots::read(trays) : PrismSlots::Layout{};
+        const auto *saved = project_config.option<ConfigOptionInts>("filament_map");
+        const auto *mode = project_config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode");
+        const auto heads = PrismSlots::routing(layout, count, saved ? saved->values : std::vector<int>{},
+                                                mode && mode->value == fmmManual);
         slot_colors.reserve(count);
-        for (size_t i = 0; i < count; ++i)
-            slot_colors.push_back({ int(i) + 1, colors->values[i] });
+        for (size_t i = 0; i < count; ++i) {
+            if (!PrismSlots::available(layout, trays, i)) continue;
+            const int head = sidebar_rainbow_print_mode() == 1 ? std::min(int(i) + 1, 4) : heads[i];
+            slot_colors.push_back({ int(i) + 1, colors->values[i], head });
+        }
     }
 
     if (slot_colors.size() < 2) {
@@ -3212,15 +3255,19 @@ void Sidebar::add_full_spectrum_recipe()
         return;
     }
 
+    Rainbow16FullSpectrum::RecipeBook recipe_book;
+    if (const auto *opt = project_config.option<ConfigOptionString>("rainbow16_full_spectrum_recipes")) {
+        if (!Rainbow16FullSpectrum::deserialize_recipe_book(opt->value, recipe_book)) {
+            MessageDialog dlg(this, _L("The existing Full Spectrum recipe list is invalid. Restore it before adding colors."),
+                              _L("Full Spectrum"), wxOK | wxICON_WARNING);
+            dlg.ShowModal();
+            return;
+        }
+    }
+
     FullSpectrumRecipeDialog dialog(this, slot_colors);
     if (dialog.ShowModal() != wxID_OK)
         return;
-
-    Rainbow16FullSpectrum::RecipeBook recipe_book;
-    std::vector<std::string> warnings;
-
-    if (const ConfigOptionString *opt = project_config.option<ConfigOptionString>("rainbow16_full_spectrum_recipes"))
-        Rainbow16FullSpectrum::deserialize_recipe_book(opt->value, recipe_book, &warnings);
 
     Rainbow16FullSpectrum::Recipe dialog_recipe = dialog.get_recipe();
     Rainbow16FullSpectrum::Recipe &created = recipe_book.create_recipe(dialog_recipe.display_name, dialog_recipe.components);
@@ -4132,7 +4179,7 @@ static bool is_snapmaker_rainbow16_filament_sync(const PresetBundle *preset_bund
         return false;
 
     const ConfigOptionEnumGeneric *mode = cfg.option<ConfigOptionEnumGeneric>("rainbow_print_mode");
-    if (mode && mode->value != 0)
+    if (mode)
         return mode->value == 2;
 
     const ConfigOptionBool *enabled = cfg.option<ConfigOptionBool>("enable_rainbow16");
@@ -4154,7 +4201,7 @@ static int snapmaker_rainbow_print_mode_for_preset_bundle(const PresetBundle *pr
         return 0;
 
     const ConfigOptionEnumGeneric *mode = cfg.option<ConfigOptionEnumGeneric>("rainbow_print_mode");
-    if (mode && mode->value != 0)
+    if (mode)
         return mode->value;
 
     const ConfigOptionBool *enabled = cfg.option<ConfigOptionBool>("enable_rainbow16");
@@ -4249,20 +4296,12 @@ static MachineObject *select_snapmaker_rainbow16_printhost_machine(const PresetB
     return dev->get_selected_machine();
 }
 
-static std::vector<int> get_snapmaker_rainbow16_head_map(const DynamicPrintConfig &, size_t filament_count, size_t head_count)
+static std::vector<int> get_snapmaker_rainbow16_head_map(const DynamicPrintConfig &cfg, size_t filament_count)
 {
-    std::vector<int> head_map(filament_count, 1);
-
-    for (size_t i = 0; i < filament_count; ++i) {
-        int head = int(std::min<size_t>(i / 4 + 1, std::max<size_t>(head_count, 1)));
-        head_map[i] = std::max(1, std::min(head, int(std::max<size_t>(head_count, 1))));
-    }
-
-    if (wxGetApp().preset_bundle) {
-        const auto layout = PrismSlots::read(wxGetApp().preset_bundle->filament_ams_list);
-        if (layout.complete()) layout.apply(head_map);
-    }
-    return head_map;
+    const auto *map = cfg.option<ConfigOptionInts>("filament_map");
+    const auto layout = wxGetApp().preset_bundle ?
+        PrismSlots::read(wxGetApp().preset_bundle->filament_ams_list) : PrismSlots::Layout{};
+    return PrismSlots::routing(layout, filament_count, map ? map->values : std::vector<int>{}, true);
 }
 
 static void schedule_snapmaker_rainbow16_left_filament_sync(std::string reason)
@@ -4499,6 +4538,10 @@ void Sidebar::load_ams_list(MachineObject* obj)
     wxGetApp().preset_bundle->filament_ams_list = filament_ams_list;
 
     if (!rainbow16_auto_sync && old_layout.head != new_layout.head) {
+        if (new_layout.complete() && preset_bundle->use_rainbow16_filament_mapping()) {
+            preset_bundle->apply_rainbow16_filament_map();
+            wxGetApp().plater()->schedule_background_process();
+        }
         update_dynamic_filament_list();
         update_filaments_area_height();
     }
@@ -5337,7 +5380,7 @@ void Sidebar::auto_calc_flushing_volumes_internal(const int modify_id, const int
         multi_colours.push_back(single_filament);
     }
     const std::vector<int> rainbow16_head_map = rainbow16_head_mode ?
-        get_snapmaker_rainbow16_head_map(full_config, multi_colours.size(), extruder_nums) :
+        get_snapmaker_rainbow16_head_map(full_config, multi_colours.size()) :
         std::vector<int>(multi_colours.size(), 1);
     const int selected_head = extruder_id + 1;
 

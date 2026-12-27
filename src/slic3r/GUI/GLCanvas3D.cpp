@@ -59,6 +59,7 @@
 #include <wx/fontutil.h>
 // Print now includes tbb, and tbb includes Windows. This breaks compilation of wxWidgets if included before wx.
 #include "libslic3r/Print.hpp"
+#include "libslic3r/PrismFlowSlots.hpp"
 #include "libslic3r/SLAPrint.hpp"
 
 #include "wxExtensions.hpp"
@@ -9894,12 +9895,12 @@ bool GLCanvas3D::is_flushing_matrix_error() {
     std::vector<int> rainbow16_head_map(row_len, 1);
     std::vector<int> rainbow16_head_filament_count(config_multiplier.size(), 0);
     if (rainbow16_head_mode) {
-        for (int i = 0; i < row_len; ++i) {
-            int head = int(std::min<size_t>(i / 4 + 1, config_multiplier.size()));
-            head = std::max(1, std::min(head, int(config_multiplier.size())));
-            rainbow16_head_map[i] = head;
+        const auto *map = project_config.option<ConfigOptionInts>("filament_map");
+        const auto *mode = project_config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode");
+        rainbow16_head_map = PrismSlots::routing(PrismSlots::read(wxGetApp().preset_bundle->filament_ams_list),
+                                                 row_len, map ? map->values : std::vector<int>{}, mode && mode->value == fmmManual);
+        for (int head : rainbow16_head_map)
             rainbow16_head_filament_count[head - 1]++;
-        }
     }
 
     for (size_t head_idx = 0; head_idx < config_multiplier.size(); ++head_idx) {

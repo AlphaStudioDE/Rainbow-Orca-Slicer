@@ -909,25 +909,30 @@ static inline double rainbow16_full_spectrum_nozzle_diameter_mm(const PrintConfi
     return nozzle_diameter > 0.0 ? nozzle_diameter : 0.4;
 }
 
-static inline double rainbow16_full_spectrum_wall_width_mm(const PrintConfig &config, const PrintRegionConfig &region_config)
+static inline double rainbow16_full_spectrum_wall_width_mm(const PrintConfig &config, const PrintRegionConfig &region_config,
+                                                          const PrintObjectConfig &object_config)
 {
     const double nozzle_diameter = rainbow16_full_spectrum_nozzle_diameter_mm(config);
     double wall_width = region_config.get_abs_value("outer_wall_line_width", nozzle_diameter);
+    if (wall_width <= 0.0)
+        wall_width = object_config.line_width.get_abs_value(nozzle_diameter);
     if (wall_width <= 0.0)
         wall_width = 1.125 * nozzle_diameter;
     return std::max(0.20, std::min(1.20, wall_width));
 }
 
-static inline double rainbow16_full_spectrum_min_wall_width_mm(const PrintConfig &config)
+static inline Rainbow16FullSpectrum::WallWidthLimits rainbow16_slot_wall_limits(
+    const PrintConfig &config, int slot, double nominal_width_mm)
 {
-    const double nozzle_diameter = rainbow16_full_spectrum_nozzle_diameter_mm(config);
-    return std::max(0.20, 0.60 * nozzle_diameter);
-}
-
-static inline double rainbow16_full_spectrum_max_wall_width_mm(const PrintConfig &config, const PrintRegionConfig &region_config)
-{
-    const double nozzle_diameter = rainbow16_full_spectrum_nozzle_diameter_mm(config);
-    return std::max(rainbow16_full_spectrum_wall_width_mm(config, region_config), 1.50 * nozzle_diameter);
+    const size_t index = size_t(slot - 1);
+    const int head = index < config.filament_map.values.size() ? config.filament_map.values[index] :
+        config.rainbow_print_mode.value == 1 ? std::min(slot, 4) : Rainbow16FullSpectrum::head_for_slot(slot);
+    const auto &nozzles = config.nozzle_diameter.values;
+    if (head < 1 || head > Rainbow16FullSpectrum::head_count ||
+        (nozzles.size() > 1 && size_t(head) > nozzles.size()))
+        throw SlicingError("A CMY slot has no matching physical nozzle.");
+    return Rainbow16FullSpectrum::wall_width_limits(
+        nozzles.size() > 1 ? nozzles[size_t(head - 1)] : rainbow16_full_spectrum_nozzle_diameter_mm(config), nominal_width_mm);
 }
 
 static inline int rainbow16_full_spectrum_wall_count(const PrintConfig &)
@@ -1012,11 +1017,7 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
     std::vector<std::vector<ExPolygons>> &segmentation,
     ThrowOnCancel throw_on_cancel)
 {
-    if (!rainbow_full_spectrum_enabled(config) || config.rainbow16_full_spectrum_recipes.value.empty() || segmentation.empty())
-        return;
-
-    Rainbow16FullSpectrum::RecipeBook recipe_book;
-    if (!Rainbow16FullSpectrum::deserialize_recipe_book(config.rainbow16_full_spectrum_recipes.value, recipe_book))
+    if (!rainbow_full_spectrum_enabled(config) || segmentation.empty())
         return;
 
     const size_t physical_extruders = std::max<size_t>(
@@ -1026,13 +1027,19 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
 
     bool has_hidden_state = false;
     for (const std::vector<ExPolygons> &layer_segmentation : segmentation) {
-        if (layer_segmentation.size() > physical_extruders) {
+        if (layer_segmentation.size() > size_t(physical_slots) &&
+            std::any_of(layer_segmentation.begin() + physical_slots, layer_segmentation.end(),
+                        [](const auto &polygons) { return !polygons.empty(); })) {
             has_hidden_state = true;
             break;
         }
     }
     if (!has_hidden_state)
         return;
+
+    Rainbow16FullSpectrum::RecipeBook recipe_book;
+    if (!Rainbow16FullSpectrum::deserialize_recipe_book(config.rainbow16_full_spectrum_recipes.value, recipe_book))
+        throw SlicingError("Invalid Full Spectrum recipe list. Restore the recipes before slicing.");
 
     std::vector<Rainbow16FullSpectrum::SlotColor> slot_colors;
     slot_colors.reserve(physical_extruders);
@@ -1043,9 +1050,9 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
     static const std::vector<Rainbow16FullSpectrum::TdSample> empty_td_samples;
     const std::vector<Rainbow16FullSpectrum::TdSample> &td_samples =
         full_spectrum_2 ? rainbow16_full_spectrum_td_samples() : empty_td_samples;
-    const double wall_width_mm = rainbow16_full_spectrum_wall_width_mm(config, region_config);
-    const double min_wall_width_mm = rainbow16_full_spectrum_min_wall_width_mm(config);
-    const double max_wall_width_mm = rainbow16_full_spectrum_max_wall_width_mm(config, region_config);
+    const double wall_width_mm = rainbow16_full_spectrum_wall_width_mm(config, region_config, object.config());
+    const auto default_limits = Rainbow16FullSpectrum::wall_width_limits(
+        rainbow16_full_spectrum_nozzle_diameter_mm(config), wall_width_mm);
     const float wall_width_scaled = float(scale_(wall_width_mm));
     const int wall_count = rainbow16_full_spectrum_wall_count(config);
 
@@ -1065,14 +1072,16 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
             if (Rainbow16FullSpectrum::is_hidden_tool_id(painted_tool_id, physical_slots)) {
                 const Rainbow16FullSpectrum::Recipe *recipe =
                     recipe_book.recipe_from_hidden_tool_id(painted_tool_id, physical_slots);
-                if (recipe && !recipe->optical_profile.empty() && !full_spectrum_2)
+                if (!recipe)
+                    throw SlicingError("A painted Full Spectrum color has no active recipe.");
+                if (!recipe->optical_profile.empty() && !full_spectrum_2)
                     throw SlicingError("Switch to Full Spectrum 2.0 for PETG CMY walls.");
-                const bool use_full_spectrum_2 = full_spectrum_2 && (recipe == nullptr || recipe->mixing_mode != 1);
+                const bool use_full_spectrum_2 = full_spectrum_2 && recipe->mixing_mode != 1;
                 if (use_full_spectrum_2) {
                     const double optical_outer_wall_width_mm = std::clamp(
                         recipe != nullptr && recipe->fs2_outer_wall_width_mm > 0.0 ? recipe->fs2_outer_wall_width_mm : wall_width_mm,
-                        min_wall_width_mm,
-                        max_wall_width_mm);
+                        default_limits.min_mm,
+                        std::max(default_limits.min_mm, default_limits.max_mm));
                     const float optical_outer_wall_width_scaled = float(scale_(optical_outer_wall_width_mm));
                     const ExPolygons &current = segmentation[layer_id][source_idx];
                     const std::vector<Rainbow16FullSpectrum::ResolvedLayerSlot> wall_slots =
@@ -1084,10 +1093,15 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
                                                        wall_count,
                                                        physical_slots);
 
-                    if (recipe && !recipe->optical_profile.empty()) {
-                        if (wall_slots.empty() || std::any_of(recipe->fs2_wall_widths_mm.begin(), recipe->fs2_wall_widths_mm.end(),
-                            [&](double w){ return w < min_wall_width_mm-1e-6 || w > max_wall_width_mm+1e-6; }))
-                            throw SlicingError("CMY design requires valid physical slots and wall widths for this nozzle.");
+                    if (!recipe->optical_profile.empty()) {
+                        if (wall_slots.size() != recipe->fs2_wall_widths_mm.size() || wall_slots.empty())
+                            throw SlicingError("CMY design requires valid physical slots and widths.");
+                        for (size_t i = 0; i < wall_slots.size(); ++i) {
+                            const auto limits = rainbow16_slot_wall_limits(config, wall_slots[i].slot, wall_width_mm);
+                            if (!limits.contains(recipe->fs2_wall_widths_mm[i]))
+                                throw SlicingError("CMY design requires a printable width for slot " +
+                                                   std::to_string(wall_slots[i].slot) + " on its assigned nozzle.");
+                        }
                     }
                     if (!wall_slots.empty()) {
                         ExPolygons visible_surface;
@@ -1113,13 +1127,14 @@ static inline void rainbow16_resolve_full_spectrum_segmentation_to_physical(
                                 double missing = 0.;
                                 for (double width : shell.widths)
                                     missing += wall_width_mm - width;
-                                if (missing > 1e-6) {
-                                    // One extra rounded bead consumes its spacing in the wall stack.
-                                    const double width = missing + layer.height * (1. - M_PI / 4.);
-                                    if (width < min_wall_width_mm - 1e-6 || width > max_wall_width_mm + 1e-6)
-                                        throw SlicingError("Compensation exceeds the printable width range. Adjust backing or disable compensation.");
+                                const auto limits = rainbow16_slot_wall_limits(config, shell.slots.back(), wall_width_mm);
+                                const auto width = Rainbow16FullSpectrum::compensation_width_mm(
+                                    missing, layer.height, limits.min_mm, limits.max_mm);
+                                if (!width)
+                                    throw SlicingError("Compensation exceeds the printable width range. Adjust backing or disable compensation.");
+                                if (*width > 0.) {
                                     shell.slots.push_back(shell.slots.back());
-                                    shell.widths.push_back(width);
+                                    shell.widths.push_back(*width);
                                 }
                             }
                             layer.optical_shells.emplace_back(std::move(shell));

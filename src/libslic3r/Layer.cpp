@@ -213,9 +213,15 @@ void Layer::make_perimeters()
                     throw SlicingError("CMY wall has no matching physical region.");
                 const Flow flow = owner->flow(frPerimeter).with_width(float(shell.widths[i]));
                 const double center = depth + flow.spacing() / 2.;
-                const auto rings = offset_ex(area, -float(scale_(center)));
-                if (rings.empty())
-                    throw SlicingError("Painted area is too narrow for the requested CMY walls.");
+                // Offsetting the union can silently drop a smaller island while
+                // the larger island still produces a nonempty set of rings.
+                ExPolygons rings;
+                for (const ExPolygon &part : area) {
+                    ExPolygons part_rings = offset_ex(part, -float(scale_(center)));
+                    if (part_rings.empty())
+                        throw SlicingError("A painted island is too narrow for the requested CMY walls. Reduce the wall widths or use fewer colors.");
+                    expolygons_append(rings, std::move(part_rings));
+                }
                 for (const Polygon &ring : to_polygons(rings)) {
                     ExtrusionPath path(i == 0 ? erExternalPerimeter : erPerimeter,
                                        flow.mm3_per_mm(), flow.width(), float(height));

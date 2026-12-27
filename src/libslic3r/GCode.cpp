@@ -213,6 +213,11 @@ static std::optional<Rainbow16FullSpectrumResolution> rainbow16_full_spectrum_re
     out.logical_filament_id = filament_id;
     out.physical_filament_id = unsigned(resolved->slot - 1);
     out.physical_tool_id = rainbow_physical_tool_for_slot(rainbow_mode, resolved->slot);
+    if (rainbow_mode == 2 && out.physical_filament_id < config.filament_map.values.size()) {
+        const int mapped_head = config.filament_map.values[out.physical_filament_id];
+        if (mapped_head >= 1 && mapped_head <= Rainbow16FullSpectrum::head_count)
+            out.physical_tool_id = mapped_head - 1;
+    }
     out.lane = (resolved->slot - 1) % Rainbow16FullSpectrum::slots_per_head + 1;
     return out;
 }

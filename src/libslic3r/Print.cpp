@@ -1,6 +1,7 @@
 #include "Config.hpp"
 #include "Exception.hpp"
 #include "Print.hpp"
+#include "Rainbow16FullSpectrum.hpp"
 #include "BoundingBox.hpp"
 #include "Brim.hpp"
 #include "ClipperUtils.hpp"
@@ -1205,6 +1206,43 @@ StringObjectException Print::validate(StringObjectException *warning, Polygons* 
 
     if (m_objects.empty())
         return {std::string()};
+
+    if (use_rainbow_logical_filament_mapping()) {
+        // Check the original paint states before segmentation can clip or merge
+        // them. Physical colors alone do not depend on the recipe book.
+        const int physical_slots = use_rainbow5_filament_mapping() ? 5 : Rainbow16FullSpectrum::physical_slot_count;
+        const int available = std::min(physical_slots, int(m_config.filament_colour.size()));
+        Rainbow16FullSpectrum::RecipeBook book;
+        bool loaded = false;
+        for (const PrintObject *object : m_objects) {
+            for (const ModelVolume *volume : object->model_object()->volumes) {
+                if (!volume->is_model_part() || volume->mmu_segmentation_facets.empty())
+                    continue;
+                const auto &states = volume->mmu_segmentation_facets.get_data().used_states;
+                for (size_t id = 1; id < states.size(); ++id) {
+                    if (!states[id]) continue;
+                    if (int(id) <= physical_slots) {
+                        if (int(id) > available)
+                            return { L("A painted filament slot is missing. Restore the slot or remap the painted surfaces.") };
+                        continue;
+                    }
+                    if (!loaded) {
+                        if (!Rainbow16FullSpectrum::deserialize_recipe_book(m_config.rainbow16_full_spectrum_recipes.value, book))
+                            return { L("The Full Spectrum recipe list is invalid. Restore the original recipes before slicing.") };
+                        loaded = true;
+                    }
+                    const auto *recipe = book.recipe_from_hidden_tool_id(int(id), physical_slots);
+                    if (!recipe)
+                        return { L("A painted Full Spectrum color has no active recipe. Restore the recipe or repaint the model.") };
+                    const auto missing = [available](int slot) { return slot < 1 || slot > available; };
+                    if (std::any_of(recipe->components.begin(), recipe->components.end(),
+                                    [&](const auto &component) { return missing(component.slot); }) ||
+                        std::any_of(recipe->fs2_wall_slots.begin(), recipe->fs2_wall_slots.end(), missing))
+                        return { L("A painted Full Spectrum recipe uses an unavailable slot. Check the filament list and Rainbow mode.") };
+                }
+            }
+        }
+    }
 
     if (extruders.empty())
         return { L("No extrusions under current settings.") };

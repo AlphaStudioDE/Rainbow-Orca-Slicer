@@ -10,6 +10,8 @@ add_executable(${_TEST_NAME}_tests
     test_clipper_utils.cpp
     test_config.cpp
     test_preset_bundle_loading.cpp
+    test_rainbow16_full_spectrum.cpp
+    test_prismflow_scheduler.cpp
     test_elephant_foot_compensation.cpp
     test_geometry.cpp
     test_placeholder_parser.cpp

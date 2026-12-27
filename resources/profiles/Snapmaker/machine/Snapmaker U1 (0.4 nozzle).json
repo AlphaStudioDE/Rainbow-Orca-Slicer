@@ -7,6 +7,7 @@
 	"inherits": "fdm_U1",
 	"printer_model": "Snapmaker U1",
 	"printer_variant": "0.4",
+	"default_print_profile": "0.20 Standard @Snapmaker U1 (0.4 nozzle)",
 	"auxiliary_fan": "1",
 	"enable_rainbow16": "1",
 	"rainbow_print_mode": "rainbow16",

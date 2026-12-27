@@ -75,15 +75,10 @@ bool is_rainbow5_enabled_for_config(const DynamicPrintConfig &cfg)
     return rainbow_print_mode_for_config(cfg) == rpmRainbow5;
 }
 
-void apply_rainbow16_filament_map_to_config(DynamicPrintConfig &cfg, size_t filament_count)
+bool has_manual_rainbow_map(const DynamicPrintConfig &cfg)
 {
-    ConfigOptionInts *filament_map = cfg.option<ConfigOptionInts>("filament_map");
-    if (!filament_map)
-        return;
-
-    filament_map->values.resize(filament_count, 1);
-    for (size_t i = 0; i < filament_map->values.size(); ++i)
-        filament_map->values[i] = int(std::min<size_t>(i / RAINBOW16_PHYSICAL_TOOLS + 1, RAINBOW16_PHYSICAL_TOOLS));
+    const auto *mode = cfg.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode");
+    return mode && mode->value == fmmManual;
 }
 
 void apply_rainbow5_filament_map_to_config(DynamicPrintConfig &cfg, size_t filament_count)
@@ -153,8 +148,7 @@ DynamicPrintConfig PresetBundle::construct_full_config(
         filament_maps.resize(num_filaments, 1);
     }
     if (is_rainbow16_enabled_for_config(out)) {
-        for (size_t i = 0; i < filament_maps.size(); ++i)
-            filament_maps[i] = int(std::min<size_t>(i / RAINBOW16_PHYSICAL_TOOLS + 1, RAINBOW16_PHYSICAL_TOOLS));
+        filament_maps = PrismSlots::routing({}, num_filaments, filament_maps, has_manual_rainbow_map(out));
     } else if (is_rainbow5_enabled_for_config(out)) {
         if (filament_maps.size() < 5)
             filament_maps.resize(5, 1);
@@ -740,8 +734,11 @@ void PresetBundle::apply_rainbow16_filament_map()
         filament_count = std::max(filament_count, colors->values.size());
     if (rainbow16) {
         filament_count = std::max<size_t>(filament_count, 16);
-        apply_rainbow16_filament_map_to_config(project_config, filament_count);
-        PrismSlots::read(filament_ams_list).apply(project_config.option<ConfigOptionInts>("filament_map",true)->values);
+        const auto layout = PrismSlots::read(filament_ams_list);
+        auto &map = project_config.option<ConfigOptionInts>("filament_map", true)->values;
+        map = PrismSlots::routing(layout, filament_count, map, has_manual_rainbow_map(project_config));
+        if (layout.complete())
+            project_config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode", true)->value = fmmManual;
     } else {
         filament_count = std::max<size_t>(filament_count, 5);
         apply_rainbow5_filament_map_to_config(project_config, filament_count);
@@ -3907,7 +3904,8 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
     }
 
     if (is_rainbow16_enabled_for_config(out)) {
-        PrismSlots::read(filament_ams_list).apply(filament_maps);
+        filament_maps = PrismSlots::routing(PrismSlots::read(filament_ams_list), num_filaments,
+                                            filament_maps, has_manual_rainbow_map(out));
         out.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode",true)->value = fmmManual;
     }
     auto* extruder_diameter = dynamic_cast<const ConfigOptionFloats*>(out.option("nozzle_diameter"));

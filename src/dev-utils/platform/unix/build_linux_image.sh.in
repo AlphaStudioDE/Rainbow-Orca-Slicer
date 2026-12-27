@@ -9,8 +9,7 @@ export ROOT=$(echo $ROOT | grep . || pwd)
 export NCORES=$(nproc --all)
 CONFIG=Release
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
+REPO_ROOT="@CMAKE_SOURCE_DIR@"
 POLICY_FILE="${REPO_ROOT}/scripts/appimage_lib_policy.sh"
 CHECK_SCRIPT="${REPO_ROOT}/scripts/check_appimage_libs.sh"
 
@@ -158,7 +157,7 @@ echo -n "[9/9] Generating Linux app..."
         mkdir -p "$GST_PLUGIN_DIR" "$GIO_MODULE_DIR" "$GDK_PIXBUF_DIR"
     fi
 
-    cp -Rf ../resources "$APPDIR/resources"
+    cp -Rf "$REPO_ROOT/resources" "$APPDIR/resources"
 
     ORIGINAL_BINARY_LOCATION=""
     if [ -f "src/${CONFIG}/@SLIC3R_APP_CMD@" ]; then
@@ -350,7 +349,7 @@ fi
 
 exec "\$@"
 EOF
-    chmod ug+x "$LIBEXEC_DIR/@SLIC3R_APP_CMD@-env"
+    chmod a+rx "$LIBEXEC_DIR/@SLIC3R_APP_CMD@-env"
 
 cat << EOF >@SLIC3R_APP_CMD@
 #!/bin/bash
@@ -383,7 +382,7 @@ fi
 exec "\$DIR/libexec/@SLIC3R_APP_CMD@-env" "\$DIR/bin/@SLIC3R_APP_CMD@" "\$@"
 EOF
 
-    chmod ug+x @SLIC3R_APP_CMD@
+    chmod a+rx @SLIC3R_APP_CMD@
     cp -fl @SLIC3R_APP_CMD@ "$APPDIR/@SLIC3R_APP_CMD@"
 
     if [ -x "${CHECK_SCRIPT}" ] && [ -z "${ORCA_SKIP_APPIMAGE_AUDIT}" ]; then

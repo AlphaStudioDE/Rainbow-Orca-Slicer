@@ -38,24 +38,22 @@ static void rainbow16_add_painting_state_as_physical_extruders(
     std::vector<unsigned int> &painting_extruders,
     unsigned int painted_state,
     const Rainbow16FullSpectrum::RecipeBook *recipe_book,
-    size_t physical_extruder_count)
+    size_t physical_extruder_count,
+    size_t physical_slots)
 {
-    if (Rainbow16FullSpectrum::is_hidden_tool_id(int(painted_state), int(physical_extruder_count))) {
-        const Rainbow16FullSpectrum::Recipe *recipe = recipe_book ?
-            recipe_book->recipe_from_hidden_tool_id(int(painted_state), int(physical_extruder_count)) : nullptr;
-        if (recipe) {
-            const size_t old_count = painting_extruders.size();
-            for (const Rainbow16FullSpectrum::Component &component : recipe->components)
-                rainbow16_add_physical_painting_extruder(
-                    painting_extruders, unsigned(component.slot), physical_extruder_count);
-            if (painting_extruders.size() == old_count)
-                rainbow16_add_physical_painting_extruder(painting_extruders, 1, physical_extruder_count);
-        } else {
-            rainbow16_add_physical_painting_extruder(painting_extruders, 1, physical_extruder_count);
-        }
-    } else {
+    // Hidden states always start at 6 or 17, even with fewer configured spools.
+    if (!Rainbow16FullSpectrum::is_hidden_tool_id(int(painted_state), int(physical_slots))) {
         rainbow16_add_physical_painting_extruder(painting_extruders, painted_state, physical_extruder_count);
+        return;
     }
+    const auto *recipe = recipe_book ?
+        recipe_book->recipe_from_hidden_tool_id(int(painted_state), int(physical_slots)) : nullptr;
+    if (!recipe)
+        return; // Print::validate reports the missing paint state before slicing.
+    for (const auto &component : recipe->components)
+        rainbow16_add_physical_painting_extruder(painting_extruders, unsigned(component.slot), physical_extruder_count);
+    for (int slot : recipe->fs2_wall_slots)
+        rainbow16_add_physical_painting_extruder(painting_extruders, unsigned(slot), physical_extruder_count);
 }
 
 // Add or remove support modifier ModelVolumes from model_object_dst to match the ModelVolumes of model_object_new
@@ -1705,12 +1703,12 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         std::vector<unsigned int> painting_extruders;
         if (const auto &volumes = print_object.model_object()->volumes;
             num_extruders > 1 &&
-            rainbow_full_spectrum_enabled(m_config) &&
             std::find_if(volumes.begin(), volumes.end(), [](const ModelVolume *v) { return ! v->mmu_segmentation_facets.empty(); }) != volumes.end()) {
 
             Rainbow16FullSpectrum::RecipeBook full_spectrum_recipes;
+            const bool rainbow = rainbow_full_spectrum_enabled(m_config);
             const bool has_full_spectrum_recipes =
-                !m_config.rainbow16_full_spectrum_recipes.value.empty() &&
+                rainbow && !m_config.rainbow16_full_spectrum_recipes.value.empty() &&
                 Rainbow16FullSpectrum::deserialize_recipe_book(m_config.rainbow16_full_spectrum_recipes.value, full_spectrum_recipes);
             const size_t physical_extruder_count = std::max<size_t>(
                 1,
@@ -1726,12 +1724,16 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             }
 
             for (size_t state_idx = static_cast<size_t>(EnforcerBlockerType::Extruder1); state_idx < used_facet_states.size(); ++state_idx) {
-                if (used_facet_states[state_idx])
+                if (!used_facet_states[state_idx])
+                    continue;
+                if (!rainbow)
+                    painting_extruders.emplace_back(unsigned(state_idx));
+                else
                     rainbow16_add_painting_state_as_physical_extruders(
                         painting_extruders,
                         unsigned(state_idx),
                         has_full_spectrum_recipes ? &full_spectrum_recipes : nullptr,
-                        physical_extruder_count);
+                        physical_extruder_count, rainbow_full_spectrum_physical_slot_count(m_config));
             }
         }
         if (model_object_status.print_object_regions_status == ModelObjectStatus::PrintObjectRegionsStatus::Valid) {
@@ -1741,7 +1743,14 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     if ((*it)->m_shared_regions != nullptr)
                         update_apply_status((*it)->invalidate_all_steps());
             };
-            if (print_object_regions && ! trafos_differ_in_rotation_by_z_and_mirroring_by_xy_only(print_object_regions->trafo_bboxes, model_object_status.print_instances.front().trafo)) {
+            // The same mesh and paint IDs can refer to different physical
+            // materials after a mode switch or an edit to the recipe list.
+            const bool changed_paint_mapping = print_object.is_mm_painted() &&
+                (print_diff_set.count("rainbow_print_mode") ||
+                 print_diff_set.count("rainbow16_full_spectrum_recipes") ||
+                 print_diff_set.count("rainbow16_full_spectrum_mode"));
+            if (print_object_regions && (changed_paint_mapping ||
+                !trafos_differ_in_rotation_by_z_and_mirroring_by_xy_only(print_object_regions->trafo_bboxes, model_object_status.print_instances.front().trafo))) {
                 invalidate();
                 print_object_regions->clear();
                 model_object_status.print_object_regions_status = ModelObjectStatus::PrintObjectRegionsStatus::Invalid;

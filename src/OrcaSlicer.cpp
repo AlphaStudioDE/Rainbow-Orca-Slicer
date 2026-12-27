@@ -1662,7 +1662,7 @@ int CLI::run(int argc, char **argv)
 
                     BOOST_LOG_TRIVIAL(info) << boost::format("current_printer_name %1%, current_process_name %2%")%current_printer_name %current_process_name;
                     ConfigOptionStrings* option_strings = config.option<ConfigOptionStrings>("inherits_group");
-                    if (option_strings) {
+                    if (option_strings && option_strings->values.size() >= 2) {
                         current_inherits_group = option_strings->values;
                         size_t size = current_inherits_group.size();
                         if (current_inherits_group[size-1].empty()) {
@@ -1683,14 +1683,14 @@ int CLI::run(int argc, char **argv)
                             BOOST_LOG_TRIVIAL(info) << boost::format("inherits of process valid, current_process_system_name is %1%") %current_process_system_name;
                         }
 
-                        current_filaments_system_name.resize(size - 2);
-                        for (int index = 1; index < (size - 1); index++) {
-                            if (current_inherits_group[index].empty()) {
-                                current_filaments_system_name[index-1] = current_filaments_name[index-1];
-                            }
-                            else {
-                                current_filaments_system_name[index-1] = current_inherits_group[index];
-                            }
+                        // After a slot count change, old projects can retain
+                        // inheritance entries for a different number of spools.
+                        // First and last entries belong to the process and printer.
+                        current_filaments_system_name = current_filaments_name;
+                        const size_t common = std::min(current_filaments_name.size(), size - 2);
+                        for (size_t i = 0; i < common; ++i) {
+                            if (!current_inherits_group[i + 1].empty())
+                                current_filaments_system_name[i] = current_inherits_group[i + 1];
                         }
                     }
                     else {

@@ -2,6 +2,7 @@
 #include <wx/display.h>
 #include <wx/sizer.h>
 #include "libslic3r/FlushVolCalc.hpp"
+#include "libslic3r/PrismFlowSlots.hpp"
 #include "WipeTowerDialog.hpp"
 #include "GUI.hpp"
 #include "I18N.hpp"
@@ -25,20 +26,16 @@ static bool is_rainbow16_u1_config(const DynamicPrintConfig &cfg)
     if (!cfg.has("printer_model") || cfg.opt_string("printer_model").find("Snapmaker U1") == std::string::npos)
         return false;
 
+    if (const auto *mode = cfg.option<ConfigOptionEnumGeneric>("rainbow_print_mode"))
+        return mode->value == 2;
     const ConfigOptionBool *enabled = cfg.option<ConfigOptionBool>("enable_rainbow16");
     return enabled == nullptr || enabled->value;
 }
 
-static std::vector<int> get_rainbow16_head_map(const DynamicPrintConfig &, size_t filament_count, size_t head_count)
+static std::vector<int> get_rainbow16_head_map(const DynamicPrintConfig &cfg, size_t filament_count)
 {
-    std::vector<int> head_map(filament_count, 1);
-
-    for (size_t i = 0; i < filament_count; ++i) {
-        int head = int(std::min<size_t>(i / 4 + 1, std::max<size_t>(head_count, 1)));
-        head_map[i] = std::max(1, std::min(head, int(std::max<size_t>(head_count, 1))));
-    }
-
-    return head_map;
+    const auto *map = cfg.option<ConfigOptionInts>("filament_map");
+    return PrismSlots::routing({}, filament_count, map ? map->values : std::vector<int>{}, true);
 }
 
 static void update_ui(wxWindow* window)
@@ -287,7 +284,7 @@ wxString WipingDialog::BuildTableObjStr()
     auto nozzle_flush_dataset = full_config.option<ConfigOptionIntsNullable>("nozzle_flush_dataset")->values;
     const bool rainbow16_head_mode = is_rainbow16_u1_config(full_config) && nozzle_num == 4 && filament_colors.size() >= 4;
     const std::vector<int> filament_head_map = rainbow16_head_mode ?
-        get_rainbow16_head_map(full_config, filament_colors.size(), nozzle_num) :
+        get_rainbow16_head_map(full_config, filament_colors.size()) :
         std::vector<int>(filament_colors.size(), 1);
 
     std::vector<std::vector<double>> flush_matrixs;
@@ -561,7 +558,7 @@ WipingDialog::VolumeMatrix WipingDialog::CalcFlushingVolumes(int extruder_id)
     const size_t nozzle_num = full_config.option<ConfigOptionFloats>("nozzle_diameter")->values.size();
     const bool rainbow16_head_mode = is_rainbow16_u1_config(full_config) && nozzle_num == 4 && filament_color_strs.size() >= 4;
     const std::vector<int> filament_head_map = rainbow16_head_mode ?
-        get_rainbow16_head_map(full_config, filament_color_strs.size(), nozzle_num) :
+        get_rainbow16_head_map(full_config, filament_color_strs.size()) :
         std::vector<int>(filament_color_strs.size(), 1);
     const int selected_head = int(extruder_id) + 1;
     std::vector<std::vector<wxColour>> multi_colors;
