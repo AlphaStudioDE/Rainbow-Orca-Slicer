@@ -1,0 +1,9 @@
+# Also covers releases staged with CPACK_INSTALLED_DIRECTORIES.
+find_program(PRISMFLOW_PYTHON NAMES python python3 REQUIRED)
+execute_process(
+    COMMAND "${PRISMFLOW_PYTHON}" "@CMAKE_SOURCE_DIR@/tests/prismflow/release_check.py"
+            "${CPACK_TEMPORARY_DIRECTORY}/rainbow16-orca-slicer.exe"
+    RESULT_VARIABLE status)
+if(NOT "${status}" STREQUAL "0")
+    message(FATAL_ERROR "PrismFlow compatibility check failed (${status})")
+endif()

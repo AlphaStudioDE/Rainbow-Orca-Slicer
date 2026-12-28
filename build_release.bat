@@ -49,4 +49,8 @@ cmake --build . --config %build_type% --target ALL_BUILD -- -m
 cd ..
 call scripts/run_gettext.bat
 cd %build_dir%
+if errorlevel 1 exit /b 1
+cmake --build . --target check_prismflow --config %build_type%
+if errorlevel 1 exit /b 1
 cmake --build . --target install --config %build_type%
+if errorlevel 1 exit /b 1

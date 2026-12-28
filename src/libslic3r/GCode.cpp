@@ -7854,6 +7854,9 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
             m_pa_processor->resetPreviousPA(m_config.pressure_advance.get_at(new_config_filament_id));
         }
 
+        // A slot-1-only job takes this path. PrismFlow still needs the initial
+        // slot and calibrated head for preflight, even without a later swap.
+        gcode += rainbow16_change_marker(m_config, marker_filament_id, new_extruder_id);
         gcode += m_writer.toolchange(new_filament_id);
         return gcode;
     }

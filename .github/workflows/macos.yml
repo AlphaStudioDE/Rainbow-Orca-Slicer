@@ -97,6 +97,7 @@ jobs:
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/$bin" --help > mac-help.txt
+          python3 tests/prismflow/release_check.py "$app/Contents/MacOS/$bin"
           ditto -c -k --sequesterRsrc --keepParent "$app" "Rainbow-Orca-PrismFlow-macOS-$arch.zip"
           unzip -tq "Rainbow-Orca-PrismFlow-macOS-$arch.zip"
 

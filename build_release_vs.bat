@@ -142,7 +142,11 @@ if "%USE_NINJA%"=="1" (
 cd ..
 call scripts/run_gettext.bat
 cd %build_dir%
+if errorlevel 1 exit /b 1
+cmake --build . --target check_prismflow --config %build_type%
+if errorlevel 1 exit /b 1
 cmake --build . --target install --config %build_type%
+if errorlevel 1 exit /b 1
 
 :done
 @echo off

@@ -250,6 +250,13 @@ function build_slicer() {
             fi
         )
 
+        # Test native local builds. CI checks the signed bundle before archiving.
+        if [ "$_ARCH" = "$(uname -m)" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+            app="$PROJECT_BUILD_DIR/OrcaSlicer/OrcaSlicer.app"
+            bin=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+            python3 "$PROJECT_DIR/tests/prismflow/release_check.py" "$app/Contents/MacOS/$bin"
+        fi
+
         # extract version
         # export ver=$(grep '^#define SoftFever_VERSION' ../src/libslic3r/libslic3r_version.h | cut -d ' ' -f3)
         # ver="_V${ver//\"}"

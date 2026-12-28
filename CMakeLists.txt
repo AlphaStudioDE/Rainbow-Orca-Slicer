@@ -958,4 +958,14 @@ set (CPACK_RESOURCE_FILE_LICENSE ${CMAKE_SOURCE_DIR}/LICENSE.txt) # must also in
 
 set(CPACK_WIX_UPGRADE_GUID "2ef47799-e78a-4cbf-a2bb-9eda5ef95d2d")
 set(CPACK_GENERATOR NSIS)
+if(WIN32)
+    add_custom_target(check_prismflow
+        COMMAND python "${CMAKE_SOURCE_DIR}/tests/prismflow/release_check.py"
+                "$<TARGET_FILE:OrcaSlicer_app_gui>"
+        DEPENDS OrcaSlicer_app_gui OrcaSlicer
+        VERBATIM)
+    configure_file(tests/prismflow/check_package.cmake.in
+                   "${CMAKE_CURRENT_BINARY_DIR}/check_prismflow.cmake" @ONLY)
+    list(APPEND CPACK_PRE_BUILD_SCRIPTS "${CMAKE_CURRENT_BINARY_DIR}/check_prismflow.cmake")
+endif()
 include(CPack)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -e
+python3 "@CMAKE_SOURCE_DIR@/tests/prismflow/release_check.py" "$PWD/@SLIC3R_APP_CMD@"
 APPIMAGETOOLURL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage"
 APP_IMAGE="@SLIC3R_APP_KEY@_Linux_V@SoftFever_VERSION@.AppImage"
 
